@@ -1,0 +1,42 @@
+// ─────────────────────────────────────────────────────────────
+// config.h — ATOM Lite (ESP32-PICO-D4) + Atomic CAN Base (CA-IS3050G)
+// Chassis CAN 单路固件：X179 13/14（老款 Model 3/Y，SOP6–SOP9）
+// ─────────────────────────────────────────────────────────────
+#pragma once
+
+#define FW_VERSION "1.0.0-chassis"
+
+// ── 硬件引脚（ATOM Lite 固定，不可改） ──
+// Atomic CAN Base 走 Atomic Bus：G22 = CAN_TX → 收发器 TXD
+//                               G19 = CAN_RX ← 收发器 RXD
+// 底座板外为 HT3.96-4P 端子：CANH / CANL（隔离侧）。
+#define PIN_CAN_RX 19
+#define PIN_CAN_TX 22
+#define PIN_LED    27   // SK6812 单颗
+#define PIN_BUTTON 39   // 正面键（仅输入，外部上拉，按下为 LOW）
+// 侧面键直接接 EN，硬件复位，软件不可见
+
+// ── CAN ──
+#define CAN_BITRATE_HZ 500000UL
+#define CAN_BOOT_SETTLE_MS 1500UL   // 上电后等总线电平稳定再进 NORMAL
+#define CAN_STOCK_FRESH_MS 2000UL   // 0x331 车端新鲜窗口
+#define CAN_STOCK_STALE_MS 3000UL   // 判定总线“安静”的超时
+
+// ── 按键 ──
+#define BTN_GUARD_MS 3000UL         // 上电 3 s 内不响应（避开下载模式/抖动）
+#define BTN_LONG_MS 1500UL          // 长按阈值
+#define BTN_DEBOUNCE_MS 25UL
+
+// ── WiFi AP（不保存，上电恒关） ──
+#define WIFI_SSID "ATOM-CHASSIS"
+#define WIFI_PASS "chassis123"
+
+// ── no-reboot 补发 ──
+#define NR_WINDOW_MS 60000UL
+#define NR_PERIOD_MS 100UL
+#define NR_MAX_FRAMES 600UL
+#define NR_WAKE_GAP_MS 15000UL
+
+// ── 定时类功能 ──
+#define ULC_SNOOZE_MS 30000UL
+#define LED_BRIGHTNESS 48

@@ -1,0 +1,183 @@
+// ─────────────────────────────────────────────────────────────
+// atom-chassis-fw.ino
+// M5Stack ATOM Lite (ESP32-PICO-D4) + Atomic CAN Base (CA-IS3050G)
+// 单路 Chassis CAN（X179 13/14）· 500 kbps
+//
+// 功能：
+//   TLSSC Restore 0x331（含 no-reboot 补发）/ TLSSC 开关位 0x3FD mux0 bit38+39
+//   R79 0x3FD mux1 / 视觉限速 bit49 / DMS bit43 / ULC 盲区 0x3F8 bits52-53 / Snooze bit36
+//   Nag Killer 0x370 / TSL9 0x399 handsOn / ISA 0x399 bit5 / Hands-Off 0x3F8 bit14
+//   遥测 0x257 / 0x129 / 0x118
+//
+// 交互：
+//   G39 短按  → 切换 CAN 注入（写入 NVS）
+//   G39 长按  → 开 / 关 WiFi AP（不保存，上电恒关）
+//   侧面键    → 硬件 EN 复位（不可编程）
+//   GPIO27    → SK6812：彩虹(AP) > 绿(TLSSC 成功) > 红闪(注入失败) > 蓝(WiFi) > 红常亮(待机)
+// ─────────────────────────────────────────────────────────────
+#include <Adafruit_NeoPixel.h>
+#include "config.h"
+#include "settings.h"
+#include "can_link.h"
+#include "features.h"
+#include "web.h"
+
+static Adafruit_NeoPixel gLed(1, PIN_LED, NEO_GRB + NEO_KHZ800);
+
+// ── 按键状态机（G39 仅输入，按下为 LOW） ──
+static bool     gBtnStable = false;
+static bool     gBtnLastRaw = false;
+static uint32_t gBtnRawChangeMs = 0;
+static uint32_t gBtnDownMs = 0;
+static bool     gBtnLongFired = false;
+
+static void toggleInject() {
+  cfg.inject = !cfg.inject;
+  gWantNormal = cfg.inject;
+  if (!cfg.inject) { gTlsOwned = false; rt.owned = false; }
+  else if (cfg.tlssc_restore && cfg.no_reboot) nrArmWindow(millis(), 0);
+  settingsMarkDirty();
+  logEvent(cfg.inject ? 1 : 0, cfg.inject ? "短按：注入 ON → INJECT ARMED" : "短按：注入 OFF → LISTEN ONLY");
+}
+
+static void toggleWifi() {
+  if (gWifiOn) {
+    webStop();
+    WiFi.softAPdisconnect(true);
+    WiFi.mode(WIFI_OFF);
+    gWifiOn = false;
+    logEvent(0, "长按：WiFi AP OFF");
+  } else {
+    WiFi.mode(WIFI_AP);
+    WiFi.setSleep(false);
+    if (WiFi.softAP(WIFI_SSID, WIFI_PASS)) {
+      gWifiOn = true;
+      webBegin();
+      logEvent(0, "长按：WiFi AP ON · SSID %s", WIFI_SSID);
+    } else {
+      logEvent(2, "WiFi AP 启动失败");
+    }
+  }
+}
+
+static void serviceButton(uint32_t now) {
+  const bool raw = (digitalRead(PIN_BUTTON) == LOW);
+  if (raw != gBtnLastRaw) {
+    gBtnLastRaw = raw;
+    gBtnRawChangeMs = now;
+  }
+  if ((uint32_t)(now - gBtnRawChangeMs) < BTN_DEBOUNCE_MS) return;
+
+  // 边沿：只在稳定电平真正翻转时进入
+  if (raw != gBtnStable) {
+    gBtnStable = raw;
+    if (raw) {
+      gBtnDownMs = now;
+      gBtnLongFired = false;
+      // 上电 3 s 保护期内按下：整段按住都作废（避免误触下载模式/上电抖动）
+      if ((uint32_t)(now - gBootMs) < BTN_GUARD_MS) gBtnLongFired = true;
+    } else {
+      // 松手：没到长按阈值才算短按
+      if (!gBtnLongFired && (uint32_t)(now - gBtnDownMs) < BTN_LONG_MS) toggleInject();
+    }
+  }
+  // 按住期间：到 1.5 s 立即触发长按，后续不重复触发
+  if (gBtnStable && !gBtnLongFired && (uint32_t)(now - gBtnDownMs) >= BTN_LONG_MS) {
+    gBtnLongFired = true;
+    toggleWifi();
+  }
+}
+
+// ── 指示灯 ──
+static uint8_t gLedMode = 255;
+static uint32_t gLedLastMs = 0;
+static uint16_t gLedHue = 0;
+
+static uint32_t wheel(uint16_t pos) {
+  // 0..767 → R/G/B 三段
+  pos = pos % 768;
+  uint8_t r, g, b;
+  if (pos < 256)      { r = 255 - pos;       g = pos;           b = 0; }
+  else if (pos < 512) { r = 0;               g = 255 - (pos-256); b = pos - 256; }
+  else                { r = pos - 512;       g = 0;             b = 255 - (pos-512); }
+  return gLed.Color(r, g, b);
+}
+
+static void serviceLed(uint32_t now) {
+  const bool blinkOn = ((now / 500u) & 1u) == 0u;   // 1 Hz（500 ms 亮 / 500 ms 灭）
+
+  uint8_t mode;
+  if (apActiveNow(now)) mode = 4;                                        // 彩虹
+  else if (cfg.tlssc_restore && cfg.inject && rt.c331Fail) mode = 1;    // 红 1 Hz 闪
+  else if (cfg.tlssc_restore && cfg.inject && rt.c331Cnt > 0) mode = 2; // 绿
+  else if (gWifiOn) mode = 3;                                           // 蓝
+  else mode = 0;                                                        // 红常亮
+
+  if (mode == 4) {
+    if ((uint32_t)(now - gLedLastMs) >= 20u) {
+      gLedLastMs = now;
+      gLedHue = (uint16_t)((gLedHue + 16) % 768);
+      gLed.setPixelColor(0, wheel(gLedHue));
+      gLed.show();
+    }
+    gLedMode = 4;
+    return;
+  }
+
+  // 红闪要把“亮/灭”相位算进状态键，否则不会跟着翻转
+  const uint8_t key = (mode == 1) ? (uint8_t)(1 + (blinkOn ? 0 : 0x40)) : mode;
+  if (key == gLedMode) return;
+  gLedMode = key;
+
+  uint32_t c = gLed.Color(0, 0, 0);
+  switch (mode) {
+    case 0: c = gLed.Color(255, 0, 0); break;
+    case 1: c = blinkOn ? gLed.Color(255, 0, 0) : gLed.Color(0, 0, 0); break;
+    case 2: c = gLed.Color(0, 255, 0); break;
+    case 3: c = gLed.Color(0, 0, 255); break;
+  }
+  gLed.setPixelColor(0, c);
+  gLed.show();
+}
+
+// ── 开机初始化 ──
+void setup() {
+  Serial.begin(115200);
+  pinMode(PIN_BUTTON, INPUT_PULLUP);
+
+  gLed.begin();
+  gLed.setBrightness(LED_BRIGHTNESS);
+  gLed.setPixelColor(0, gLed.Color(120, 0, 0));
+  gLed.show();
+
+  gBootMs = millis();
+  settingsLoad();
+  nrLoad();
+  gTxMutex = xSemaphoreCreateMutex();
+
+  // 上电 WiFi 恒关；按 NVS 的 inject 决定先以 LISTEN_ONLY 还是 NORMAL 启动
+  WiFi.mode(WIFI_OFF);
+  gWantNormal = cfg.inject;
+  twaiBegin(cfg.inject);
+  xTaskCreatePinnedToCore(canTask, "can", 8192, nullptr, 5, nullptr, 0);
+
+  if (cfg.tlssc_restore && cfg.no_reboot) nrArmWindow(gBootMs, CAN_BOOT_SETTLE_MS + 500);
+  if (cfg.ulc_snooze) snoozeArm(gBootMs);
+
+  logEvent(0, "boot %s · Chassis 500k · inject=%d", FW_VERSION, cfg.inject ? 1 : 0);
+  logEvent(0, "上电 WiFi 关闭；G39 短按切注入 / 长按 1.5s 开 WiFi");
+}
+
+void loop() {
+  const uint32_t now = millis();
+
+  serviceButton(now);
+  webLoop();
+  settingsService(now);
+  nrPersistIfDirty();
+  serviceSnooze(now);
+  serviceFailFlag(now);
+  serviceLed(now);
+
+  delay(2);
+}

@@ -1,0 +1,175 @@
+<!DOCTYPE html><html><head><meta charset="utf-8"><style>body{margin:0;background:#f7f9fc}svg{display:block}</style></head><body>
+<svg xmlns="http://www.w3.org/2000/svg" width="1020" height="760" viewBox="0 0 1020 760" font-family="'Segoe UI','Microsoft YaHei',Arial,sans-serif">
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#2f9e6e"/>
+    </marker>
+    <marker id="arrowBlue" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#3b7ddd"/>
+    </marker>
+    <marker id="arrowGray" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#8a94a6"/>
+    </marker>
+  </defs>
+
+  <rect x="0" y="0" width="1020" height="760" fill="#f7f9fc"/>
+
+  <!-- ── 标题 ── -->
+  <text x="36" y="42" font-size="21" font-weight="700" fill="#16212e">ATOM Lite + Atomic CAN Base → X179 13/14（Chassis CAN 单路）</text>
+  <text x="36" y="66" font-size="12.5" fill="#5a6678">ATOM Lite(ESP32-PICO-D4) · Atomic CAN Base(CA-IS3050G，隔离) · 老款 Model 3/Y(SOP6–SOP9) · 500 kbps · 终端电阻不焊</text>
+
+  <!-- ── ATOM Lite ── -->
+  <rect x="36" y="100" width="230" height="330" rx="12" fill="#ffffff" stroke="#c8d2e0" stroke-width="1.6"/>
+  <rect x="36" y="100" width="230" height="34" rx="12" fill="#e8eef8"/>
+  <rect x="36" y="122" width="230" height="12" fill="#e8eef8"/>
+  <text x="151" y="123" text-anchor="middle" font-size="13.5" font-weight="700" fill="#1a2a3a">M5Stack ATOM Lite</text>
+  <text x="151" y="152" text-anchor="middle" font-size="11.5" fill="#64748b">ESP32-PICO-D4 · 4MB Flash · 520KB SRAM</text>
+
+  <!-- ATOM 引脚 -->
+  <g font-size="12">
+    <rect x="216" y="176" width="50" height="26" rx="4" fill="#e6f6ee" stroke="#2f9e6e"/>
+    <text x="241" y="193" text-anchor="middle" font-weight="700" fill="#1c6b4a">G19</text>
+    <text x="208" y="193" text-anchor="end" fill="#2b3a4a">RX ← RXD</text>
+
+    <rect x="216" y="216" width="50" height="26" rx="4" fill="#e6f6ee" stroke="#2f9e6e"/>
+    <text x="241" y="233" text-anchor="middle" font-weight="700" fill="#1c6b4a">G22</text>
+    <text x="208" y="233" text-anchor="end" fill="#2b3a4a">TX → TXD</text>
+
+    <rect x="216" y="272" width="50" height="26" rx="4" fill="#fff4e0" stroke="#d99a1e"/>
+    <text x="241" y="289" text-anchor="middle" font-weight="700" fill="#8a5e00">G27</text>
+    <text x="208" y="289" text-anchor="end" fill="#2b3a4a">SK6812 RGB 灯</text>
+
+    <rect x="216" y="312" width="50" height="26" rx="4" fill="#fff4e0" stroke="#d99a1e"/>
+    <text x="241" y="329" text-anchor="middle" font-weight="700" fill="#8a5e00">G39</text>
+    <text x="208" y="329" text-anchor="end" fill="#2b3a4a">正面键（短按/长按）</text>
+
+    <rect x="84" y="372" width="60" height="26" rx="4" fill="#eef2f8" stroke="#9aa8bb"/>
+    <text x="114" y="389" text-anchor="middle" font-weight="700" fill="#334155">EN 键</text>
+    <text x="151" y="389" font-size="11.5" fill="#64748b">侧面键 = 硬件复位（不可编程）</text>
+  </g>
+  <text x="151" y="418" text-anchor="middle" font-size="10.8" fill="#7b8798">USB-C 5V 调试供电 · 固定引脚勿改</text>
+
+  <!-- ── Atomic CAN Base ── -->
+  <rect x="360" y="120" width="280" height="290" rx="12" fill="#ffffff" stroke="#c8d2e0" stroke-width="1.6"/>
+  <rect x="360" y="120" width="280" height="34" rx="12" fill="#e8eef8"/>
+  <rect x="360" y="142" width="280" height="12" fill="#e8eef8"/>
+  <text x="500" y="143" text-anchor="middle" font-size="13.5" font-weight="700" fill="#1a2a3a">Atomic CAN Base（A103）</text>
+
+  <rect x="384" y="176" width="120" height="70" rx="8" fill="#f2f6fd" stroke="#bcd0f0"/>
+  <text x="444" y="200" text-anchor="middle" font-size="12" font-weight="700" fill="#1f3a60">CA-IS3050G</text>
+  <text x="444" y="218" text-anchor="middle" font-size="10.5" fill="#5b6b80">隔离 CAN 收发器</text>
+  <text x="444" y="234" text-anchor="middle" font-size="10.5" fill="#5b6b80">1 Mbps · ±12V 共模</text>
+
+  <rect x="520" y="176" width="96" height="70" rx="8" fill="#f2f6fd" stroke="#bcd0f0"/>
+  <text x="568" y="200" text-anchor="middle" font-size="12" font-weight="700" fill="#1f3a60">隔离 DC-DC</text>
+  <text x="568" y="218" text-anchor="middle" font-size="10.5" fill="#5b6b80">总线侧独立供电</text>
+  <text x="568" y="234" text-anchor="middle" font-size="10.5" fill="#5b6b80">把 5V 与车身地隔开</text>
+
+  <!-- 底座左侧引脚 -->
+  <g font-size="11.5">
+    <rect x="338" y="181" width="44" height="24" rx="4" fill="#eef2f8" stroke="#9aa8bb"/>
+    <text x="360" y="197" text-anchor="middle" fill="#334155">RXD</text>
+    <rect x="338" y="221" width="44" height="24" rx="4" fill="#eef2f8" stroke="#9aa8bb"/>
+    <text x="360" y="237" text-anchor="middle" fill="#334155">TXD</text>
+  </g>
+
+  <!-- 底座右侧 4P 端子 -->
+  <rect x="610" y="268" width="58" height="118" rx="6" fill="#eef7f1" stroke="#2f9e6e"/>
+  <text x="639" y="262" text-anchor="middle" font-size="11" font-weight="700" fill="#1c6b4a">HT3.96-4P</text>
+  <g font-size="11">
+    <rect x="617" y="278" width="44" height="22" rx="3" fill="#ffffff" stroke="#2f9e6e"/>
+    <text x="639" y="293" text-anchor="middle" font-weight="700" fill="#1c6b4a">CANH</text>
+    <rect x="617" y="306" width="44" height="22" rx="3" fill="#ffffff" stroke="#2f9e6e"/>
+    <text x="639" y="321" text-anchor="middle" font-weight="700" fill="#1c6b4a">CANL</text>
+    <rect x="617" y="334" width="44" height="22" rx="3" fill="#ffffff" stroke="#94a3b8"/>
+    <text x="639" y="349" text-anchor="middle" fill="#475569">GND</text>
+    <rect x="617" y="362" width="44" height="18" rx="3" fill="#ffffff" stroke="#cbd5e1" stroke-dasharray="3 2"/>
+    <text x="639" y="375" text-anchor="middle" font-size="10" fill="#94a3b8">NC</text>
+  </g>
+  <text x="500" y="398" text-anchor="middle" font-size="10.8" fill="#7b8798">端子丝印以底座实物为准：只用 CANH / CANL 两脚</text>
+
+  <!-- ── X179 ── -->
+  <rect x="756" y="100" width="228" height="330" rx="12" fill="#ffffff" stroke="#c8d2e0" stroke-width="1.6"/>
+  <rect x="756" y="100" width="228" height="34" rx="12" fill="#e8eef8"/>
+  <rect x="756" y="122" width="228" height="12" fill="#e8eef8"/>
+  <text x="870" y="123" text-anchor="middle" font-size="13.5" font-weight="700" fill="#1a2a3a">X179（后排扶手后饰板内）</text>
+  <text x="870" y="152" text-anchor="middle" font-size="11" fill="#64748b">20-pin · 老款 Model 3/Y（SOP6–SOP9）</text>
+
+  <g font-size="11.5">
+    <!-- 行：13 / 14 高亮 -->
+    <rect x="774" y="184" width="192" height="58" rx="6" fill="#e6f6ee" stroke="#2f9e6e" stroke-width="1.6"/>
+    <text x="786" y="206" font-weight="700" fill="#1c6b4a">13  CH CAN-H（深绿/白）</text>
+    <text x="786" y="228" font-weight="700" fill="#1c6b4a">14  CH CAN-L（绿）</text>
+
+    <text x="786" y="268" fill="#94a3b8">2 / 3　Party CAN　　　✗ 不接</text>
+    <text x="786" y="292" fill="#94a3b8">9 / 10　Vehicle(VH) CAN　✗ 不接</text>
+    <text x="786" y="322" fill="#475569">20　GND　△ 接隔离侧地（可选）</text>
+    <text x="786" y="346" fill="#475569">1 / 15　+12V（仅 20-pin 版有）</text>
+    <text x="786" y="376" fill="#94a3b8" font-size="10.5">其余针脚：NC / 未用</text>
+  </g>
+  <text x="870" y="416" text-anchor="middle" font-size="10.5" fill="#7b8798">拆开饰板后先量：13/14 应有约 60Ω 终端</text>
+
+  <!-- ── 连线 ── -->
+  <!-- G19 -> RXD -->
+  <path d="M266 189 L338 189" stroke="#2f9e6e" stroke-width="2" fill="none" marker-end="url(#arrow)"/>
+  <!-- G22 -> TXD -->
+  <path d="M266 233 L338 229" stroke="#2f9e6e" stroke-width="2" fill="none" marker-end="url(#arrow)"/>
+
+  <!-- CANH -> X179 pin13 -->
+  <path d="M668 289 C 700 289, 706 206, 774 206" stroke="#2f9e6e" stroke-width="2.2" fill="none" marker-end="url(#arrow)"/>
+  <!-- CANL -> X179 pin14 -->
+  <path d="M668 317 C 700 317, 706 228, 774 228" stroke="#2f9e6e" stroke-width="2.2" fill="none" marker-end="url(#arrow)"/>
+
+  <text x="704" y="276" font-size="11" font-weight="700" fill="#1c6b4a">CANH</text>
+  <text x="704" y="330" font-size="11" font-weight="700" fill="#1c6b4a">CANL</text>
+
+  <!-- ── 接线说明 ── -->
+  <rect x="36" y="452" width="474" height="272" rx="12" fill="#ffffff" stroke="#d5dde8"/>
+  <text x="56" y="480" font-size="13.5" font-weight="700" fill="#16212e">接线要点</text>
+  <g font-size="11.8" fill="#33415a">
+    <text x="56" y="506">1. 只接两根线：CANH → 13、CANL → 14；底座的 GND 脚按需接 20 脚</text>
+    <text x="56" y="530">　 （接的是隔离侧地，不要把车身地和 MCU 的 GND 连在一起）。</text>
+    <text x="56" y="556">2. 不焊 120Ω：整车总线两端已有终端，13/14 量到 ≈60Ω 正常；</text>
+    <text x="56" y="580">　 再并一个 120Ω 会掉到 40Ω，容易 BOFF。</text>
+    <text x="56" y="606">3. X179 没有 5V/12V 可用（20-pin 的 1/15 是 12V，别接到 USB 口）；</text>
+    <text x="56" y="630">　 给 ATOM 供电走 USB 5V 或另做 12V→5V（1A 保险丝）。</text>
+    <text x="56" y="656">4. 若接 9/10 或 2/3：收不到 0x3FD / 0x370 / 0x331，固件所有注入都不生效。</text>
+    <text x="56" y="682">5. 上车前先 USB 台架：两节点自发自收，再用万用表确认 CANH-CANL 空闲 ≈2.5V。</text>
+    <text x="56" y="708" fill="#b45309">6. 13/14 总线归属随线束版本变化，以 Service Mode → CAN Port 为准。</text>
+  </g>
+
+  <!-- ── 新老对比 ── -->
+  <rect x="530" y="452" width="454" height="272" rx="12" fill="#ffffff" stroke="#d5dde8"/>
+  <text x="550" y="480" font-size="13.5" font-weight="700" fill="#16212e">X179 新老对比（先确认再接线）</text>
+  <g font-size="11.6">
+    <rect x="550" y="492" width="414" height="26" rx="4" fill="#eef2f8"/>
+    <text x="560" y="510" font-weight="700" fill="#334155">针脚</text>
+    <text x="636" y="510" font-weight="700" fill="#334155">老款 3/Y（SOP6–SOP9）</text>
+    <text x="836" y="510" font-weight="700" fill="#334155">新款 Y / YL（SOP10+）</text>
+
+    <text x="560" y="540" fill="#334155">2 / 3</text>
+    <text x="636" y="540" fill="#334155">Party CAN</text>
+    <text x="836" y="540" fill="#334155">Party CAN</text>
+
+    <text x="560" y="566" fill="#334155">9 / 10</text>
+    <text x="636" y="566" fill="#334155">Vehicle(VH) CAN</text>
+    <text x="836" y="566" fill="#334155">Vehicle(VH) CAN</text>
+
+    <rect x="552" y="574" width="410" height="26" rx="4" fill="#e6f6ee"/>
+    <text x="560" y="592" font-weight="700" fill="#1c6b4a">13 / 14</text>
+    <text x="636" y="592" font-weight="700" fill="#1c6b4a">Chassis CAN（接这里）</text>
+    <text x="836" y="592" font-weight="700" fill="#b45309">空脚（Chassis 移到 X177）</text>
+
+    <text x="560" y="626" fill="#334155">4 / 5</text>
+    <text x="636" y="626" fill="#94a3b8">空</text>
+    <text x="836" y="626" fill="#334155">Body CAN（新增）</text>
+
+    <text x="560" y="654" fill="#334155">20</text>
+    <text x="636" y="654" fill="#334155">GND</text>
+    <text x="836" y="654" fill="#334155">GND</text>
+
+    <text x="550" y="686" font-size="10.8" fill="#7b8798">判定：13/14 有针（绿线）→ 老款；4/5 有针（紫线）、13/14 空 → 新款（含 YL）。</text>
+    <text x="550" y="706" font-size="10.8" fill="#b45309">本固件只适用于“老款 3/Y + 13/14 有信号”这一种组合。</text>
+  </g>
+</svg>
+</body></html>

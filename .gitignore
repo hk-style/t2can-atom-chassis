@@ -1,0 +1,21 @@
+# 构建产物
+build/
+*.elf
+*.map
+*.o
+*.a
+
+# Arduino CLI / 工具链缓存
+.arduino15/
+.arduino/
+*.arduino15
+
+# WorkBuddy 会话数据 / 画布
+.workbuddy/
+*.miora
+
+# 系统文件
+.DS_Store
+Thumbs.db
+__pycache__/
+*.pyc
