@@ -109,7 +109,7 @@ details .sl{padding:0 2px}
 .btn:disabled{opacity:.4;cursor:default}
 
 /* ── telemetry strip ── */
-.tele{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}
+.tele{display:grid;grid-template-columns:repeat(2,1fr);gap:8px}
 .tele div{background:var(--card2);border:1px solid var(--line);border-radius:10px;padding:8px 9px}
 .tele .k{font-size:10px;color:var(--tx3)}
 .tele .v{font:650 16px/1.3 var(--mono);margin-top:2px}
@@ -150,7 +150,7 @@ footer b{color:var(--tx2);font-weight:600}
       <span class="dot" id="dot"></span>
       <div>
         <div class="t1">ATOM · Chassis CAN</div>
-        <div class="t2" id="subline">X179 13/14 · 500 kbps · fw 1.0.0-chassis</div>
+        <div class="t2" id="subline">X179 13/14 · 500 kbps · fw 1.0.1-chassis</div>
       </div>
     </div>
     <span class="pill" id="pillMode">LISTEN ONLY</span>
@@ -250,7 +250,7 @@ footer b{color:var(--tx2);font-weight:600}
     <div class="row">
       <div class="rl">
         <div class="rn">R79 绕过</div>
-        <div class="rd">每帧 mux1 清 bit19（applyEceR79=0）、置 bit47（hardCoreSummon=1）。</div>
+        <div class="rd">仅在 AP 激活（0x399 3–6 且新鲜）时，每帧 mux1 清 bit19（applyEceR79=0）、置 bit47（hardCoreSummon=1）。</div>
       </div>
       <label class="sw sw-warn"><input type="checkbox" data-key="r79"><i></i></label>
     </div>
@@ -264,84 +264,64 @@ footer b{color:var(--tx2);font-weight:600}
     <div class="row">
       <div class="rl">
         <div class="rn">视觉限速响应</div>
-        <div class="rd">清 bit49，恢复视觉限速参与巡航速度；与 R79 写同一帧，固件合并后只发一帧。</div>
+        <div class="rd">AP 激活时清 bit49，恢复视觉限速参与巡航速度；与 R79 写同一帧，固件合并后只发一帧。</div>
       </div>
       <label class="sw"><input type="checkbox" data-key="vision_speed"><i></i></label>
     </div>
     <div class="row">
       <div class="rl">
         <div class="rn">DMS 单独关闭</div>
-        <div class="rd">清除 bit43（DMS 使能位），不依赖 Nag 单独关闭驾驶员监控提醒。</div>
+        <div class="rd">AP 激活时清除 bit43（DMS 使能位），关闭驾驶员监控提醒。</div>
       </div>
       <label class="sw"><input type="checkbox" data-key="dms_off"><i></i></label>
     </div>
   </section>
 
-  <!-- ── Nag Killer ── -->
-  <section class="card" id="cardNag">
-    <div class="card-h"><h2>Nag Killer</h2><span class="hint">0x370 扭矩回显 · 读 0x399</span></div>
-    <div class="row">
-      <div class="rl">
-        <div class="rn">启用扭矩回显</div>
-        <div class="rd">收到 0x370 后生成 handsOnLevel=1 的副本，计数器 +1、校验和重算，抢在原帧后立即发出。</div>
-      </div>
-      <label class="sw sw-warn"><input type="checkbox" data-key="nag"><i></i></label>
-    </div>
-    <details id="nagParams">
-      <summary>算法参数（Mode H Rev.4）</summary>
-      <div class="sl">
-        <div class="sl-h"><span>扭矩下限</span><b><span id="vTmin">1.80</span> Nm</b></div>
-        <input type="range" min="1.0" max="2.2" step="0.05" value="1.80" data-num="nag_torque_min">
-      </div>
-      <div class="sl">
-        <div class="sl-h"><span>扭矩上限</span><b><span id="vTmax">2.60</span> Nm</b></div>
-        <input type="range" min="2.0" max="3.2" step="0.05" value="2.60" data-num="nag_torque_max">
-      </div>
-      <div class="sl">
-        <div class="sl-h"><span>等待窗口下限</span><b><span id="vWmin">0.90</span> s</b></div>
-        <input type="range" min="0.5" max="2.0" step="0.05" value="0.90" data-num="nag_wait_min">
-      </div>
-      <div class="sl">
-        <div class="sl-h"><span>等待窗口上限</span><b><span id="vWmax">3.00</span> s</b></div>
-        <input type="range" min="1.5" max="4.5" step="0.05" value="3.00" data-num="nag_wait_max">
-      </div>
-      <div class="sl">
-        <div class="sl-h"><span>不应期</span><b><span id="vRef">0.60</span> s</b></div>
-        <input type="range" min="0.2" max="1.5" step="0.05" value="0.60" data-num="nag_refractory">
-      </div>
-    </details>
-    <div class="chips">
-      <span class="chip">当前回显 <b id="cNagNow">— Nm</b></span>
-      <span class="chip">handsOn <b id="cNagLvl">0</b></span>
-      <span class="chip">回显 <b id="cNagEcho">0</b></span>
-      <span class="chip">DAS 手扶态 <b id="cNagDas">0</b></span>
-    </div>
-  </section>
-
-  <!-- ── 脱手与提示 ── -->
+  <!-- ── 0x399 TSL9 / ISA ── -->
   <section class="card" id="card399">
-    <div class="card-h"><h2>脱手与提示</h2><span class="hint">0x399 / 0x3F8</span></div>
+    <div class="card-h"><h2>脱手与提示</h2><span class="hint">0x399 · TSL9 / ISA</span></div>
     <div class="row">
       <div class="rl">
         <div class="rn">TSL9 免握</div>
-        <div class="rd">改写 0x399 的 handsOn 字段，免去方向盘手扶检测。</div>
+        <div class="rd">AP 激活后前 12 s 窗口内，把 0x399 的 handsOn 2/3/4 改为 1（握持）；每次改写 counter+1 并重算校验 byte7。</div>
       </div>
       <label class="sw sw-warn"><input type="checkbox" data-key="tsl9"><i></i></label>
     </div>
     <div class="row">
       <div class="rl">
+        <div class="rn">仅 AP 前 12 s 窗口</div>
+        <div class="rd">T2 默认：只在 AP 激活后的前 12 s 改写；关闭后整个 AP 会话都改写（需自行验证）。</div>
+      </div>
+      <label class="sw"><input type="checkbox" data-key="tsl9_12s"><i></i></label>
+    </div>
+    <div class="row">
+      <div class="rl">
+        <div class="rn">V8.2 旧序列</div>
+        <div class="rd">开 = 仅 4→1（V8.2 Original）；关 = Extended 2/3/4→1（T2 默认）。</div>
+      </div>
+      <label class="sw"><input type="checkbox" data-key="tsl9_v82"><i></i></label>
+    </div>
+    <div class="row">
+      <div class="rl">
         <div class="rn">ISA 提示音抑制</div>
-        <div class="rd">抑制 0x399 上的限速提示音触发位。</div>
+        <div class="rd">AP 激活期间置 byte1 bit5（bit13，DAS_suppressSpeedWarning=1）；独立于 handsOn，同样 counter+1 并重算 byte7。</div>
       </div>
       <label class="sw"><input type="checkbox" data-key="isa"><i></i></label>
     </div>
     <div class="row">
       <div class="rl">
         <div class="rn">Hands-Off <span class="tag">实验</span></div>
-        <div class="rd">置 0x3F8 bit14；与 DMS 单独关闭二选一，别同时开。</div>
+        <div class="rd">AP 激活时置 0x3F8 bit14；与 DMS 单独关闭二选一，别同时开。</div>
       </div>
       <label class="sw"><input type="checkbox" data-key="handsoff"><i></i></label>
     </div>
+    <div class="chips">
+      <span class="chip">0x399 收帧 <b id="c399Rx">0</b></span>
+      <span class="chip">TSL9 改写 <b id="c399Ho">0</b></span>
+      <span class="chip">ISA 改写 <b id="c399Isa">0</b></span>
+      <span class="chip">DAS 手扶态 <b id="cDasHands">0</b></span>
+    </div>
+    <p class="note">本路所有 AP 门控都读 <b>0x399</b>（T2 标准 3/Y 的 Chassis CAN B 路由）。若“0x399 收帧”一直为 0：TLSSC 开关位 / R79 / 视觉限速 / DMS / 0x3F8 / TSL9 / ISA 都不会动作，仅 0x331 TLSSC Restore 独立可用。</p>
   </section>
 
   <!-- ── ULC ── -->
@@ -356,7 +336,7 @@ footer b{color:var(--tx2);font-weight:600}
     <div class="row" style="margin-top:10px">
       <div class="rl">
         <div class="rn">ULC Snooze</div>
-        <div class="rd">临时压制盲区干预（0x3FD mux1 bit36），到点自动恢复。</div>
+        <div class="rd">临时压制盲区干预（0x3FD mux1 bit36）；仅在 NOA（0x399 state=5）期间写 bit36，30 s 到点自动关闭。</div>
       </div>
       <label class="sw"><input type="checkbox" data-key="ulc_snooze"><i></i></label>
     </div>
@@ -364,13 +344,12 @@ footer b{color:var(--tx2);font-weight:600}
 
   <!-- ── 遥测 ── -->
   <section class="card">
-    <div class="card-h"><h2>遥测</h2><span class="hint">只读 · 0x129 / 0x257 / 0x118</span></div>
+    <div class="card-h"><h2>遥测</h2><span class="hint">只读 · 0x118（Chassis）</span></div>
     <div class="tele">
-      <div><div class="k">车速</div><div class="v" id="tSpd">0<small>kph</small></div></div>
-      <div><div class="k">转向角</div><div class="v" id="tSteer">0<small>°</small></div></div>
-      <div><div class="k">档位</div><div class="v" id="tGear">P</div></div>
-      <div><div class="k">DAS</div><div class="v" id="tDas">0</div></div>
+      <div><div class="k">档位</div><div class="v" id="tGear">—</div></div>
+      <div><div class="k">DAS 状态 (0x399)</div><div class="v" id="tDas">0</div></div>
     </div>
+    <p class="note">0x370 / 0x257 / 0x129 在 T2 属 Party CAN A，本单路不实现；扭矩 Nag 已删除，免握只走本路 0x399 的 TSL9。</p>
   </section>
 
   <!-- ── 日志 ── -->
@@ -400,7 +379,7 @@ footer b{color:var(--tx2);font-weight:600}
   </section>
 
   <footer>
-    <b>非本路功能已裁掉</b>：自动打灯变道、Pedal Map / AP Drive Profile、电池预热、AP 右滚、Service Mode、Country / Map 伪装、0x293、0x25D —— 这些都在 Body / Party，Chassis 单路不收也不发。<br>
+    <b>非本路功能已裁掉</b>：自动打灯变道、Pedal Map / AP Drive Profile、电池预热、AP 右滚、Service Mode、Country / Map 伪装、0x293、0x25D，以及 0x370 扭矩 Nag / 0x257 车速 / 0x129 转向 —— 这些都在 Body / Party，Chassis 单路不收也不发。<br>
     <b>固件</b>：ATOM Lite + Atomic CAN Base（CA-IS3050G）单路 Chassis 500 kbps；本页由设备 192.168.4.1 提供，数据来自 <span style="font-family:var(--mono)">/api/state</span>，操作走 <span style="font-family:var(--mono)">/api/set</span> 与 <span style="font-family:var(--mono)">/api/action</span>。
   </footer>
 
@@ -411,10 +390,6 @@ footer b{color:var(--tx2);font-weight:600}
   "use strict";
   const $ = function(id){ return document.getElementById(id); };
   const qsa = function(sel){ return Array.prototype.slice.call(document.querySelectorAll(sel)); };
-  const SLIDER_LABEL = {
-    nag_torque_min:"vTmin", nag_torque_max:"vTmax",
-    nag_wait_min:"vWmin", nag_wait_max:"vWmax", nag_refractory:"vRef"
-  };
   let S = {};
 
   function esc(s){
@@ -448,18 +423,6 @@ footer b{color:var(--tx2);font-weight:600}
   /* ── ULC 四档 ── */
   qsa("#segUlc button").forEach(function(b){
     b.addEventListener("click", function(){ setKey("ulc", b.dataset.ulc); });
-  });
-
-  /* ── 滑块（250 ms 防抖，避免连写 NVS） ── */
-  const sliderTimers = {};
-  qsa("input[type=range][data-num]").forEach(function(r){
-    r.addEventListener("input", function(){
-      const k = r.dataset.num;
-      const lab = SLIDER_LABEL[k];
-      if(lab) $(lab).textContent = parseFloat(r.value).toFixed(2);
-      clearTimeout(sliderTimers[k]);
-      sliderTimers[k] = setTimeout(function(){ setKey(k, r.value); }, 250);
-    });
   });
 
   /* ── 立即补发 ── */
@@ -550,25 +513,16 @@ footer b{color:var(--tx2);font-weight:600}
     $("c38Cnt").textContent = S.c38;
     $("c38Clr").textContent = S.c38_clr;
 
-    $("cNagNow").textContent = (S.nag_now === null) ? "— Nm" : Number(S.nag_now).toFixed(2) + " Nm";
-    $("cNagLvl").textContent = S.nag_lvl;
-    $("cNagEcho").textContent = S.nag_echo;
-    $("cNagDas").textContent = S.das_hands;
-
-    qsa("input[type=range][data-num]").forEach(function(r){
-      const k = r.dataset.num;
-      const lab = SLIDER_LABEL[k];
-      if(lab) $(lab).textContent = Number(S[k]).toFixed(2);
-      if(document.activeElement !== r) r.value = S[k];
-    });
+    $("c399Rx").textContent = S.c399_rx;
+    $("c399Ho").textContent = S.c399_ho;
+    $("c399Isa").textContent = S.c399_isa;
+    $("cDasHands").textContent = S.das_hands;
 
     qsa("#segUlc button").forEach(function(b){
       b.className = (b.dataset.ulc === S.ulc) ? "on" : "";
     });
 
-    $("tSpd").innerHTML = Math.round(S.speed) + "<small>kph</small>";
-    $("tSteer").innerHTML = Number(S.steer).toFixed(1) + "<small>°</small>";
-    $("tGear").textContent = S.gear;
+    $("tGear").textContent = (S.gear && S.gear !== "?") ? S.gear : "—";
     $("tDas").textContent = S.das;
 
     /* 事件日志（固件侧环形缓冲，最新在前） */

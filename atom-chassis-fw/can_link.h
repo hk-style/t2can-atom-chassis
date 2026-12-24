@@ -6,6 +6,7 @@
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 #include <freertos/semphr.h>
+#include <string.h>
 #include "settings.h"
 
 // 由 features.h 提供
@@ -16,8 +17,12 @@ static bool gTwaiReady = false;
 static bool gTwaiNormal = false;
 static volatile bool gWantNormal = false;
 static SemaphoreHandle_t gTxMutex = nullptr;
+// 链路代次：重装驱动 / BUS-OFF 恢复时 +1，用于作废跨代重试
+static volatile uint32_t gLinkEpoch = 1;
 
 // ── 自回显过滤：TWAI 在 NORMAL 模式下会把自己发出的帧也放进 RX 队列 ──
+// 每次成功发送登记一条“待吞掉”指纹；收到匹配帧只吞 1 次并作废该条，
+// 避免同载荷的原生帧被连续误吞。
 struct EchoEntry { uint32_t id; uint8_t dlc; uint8_t d[8]; uint32_t ms; };
 static EchoEntry gEcho[6];
 static uint8_t gEchoIdx = 0;
@@ -26,16 +31,26 @@ static bool echoSeen(uint32_t id, const uint8_t *d, uint8_t dlc, uint32_t now) {
   for (uint8_t i = 0; i < 6; i++) {
     if (gEcho[i].id == id && gEcho[i].ms &&
         (uint32_t)(now - gEcho[i].ms) < 80u && gEcho[i].dlc == dlc &&
-        memcmp(gEcho[i].d, d, dlc) == 0) return true;
+        memcmp(gEcho[i].d, d, dlc) == 0) {
+      gEcho[i].ms = 0;                 // 一次性消费：同一指纹只吞一帧
+      gEcho[i].id = 0;
+      rt.echoFiltered++;
+      return true;
+    }
   }
   return false;
 }
 
 static void echoRemember(uint32_t id, const uint8_t *d, uint8_t dlc, uint32_t now) {
   EchoEntry &e = gEcho[gEchoIdx];
-  e.id = id; e.dlc = dlc; e.ms = now;
+  e.id = id; e.dlc = dlc; e.ms = now ? now : 1u;
   for (uint8_t i = 0; i < 8; i++) e.d[i] = (i < dlc) ? d[i] : 0;
   gEchoIdx = (uint8_t)((gEchoIdx + 1) % 6);
+}
+
+// 总线是否在线：最近 LINK_LIVE_MS 内收到过非自发帧
+static inline bool canLinkLive(uint32_t now) {
+  return rt.stockRxMs != 0 && (uint32_t)(now - rt.stockRxMs) < LINK_LIVE_MS;
 }
 
 static void twaiEnd() {
@@ -43,6 +58,8 @@ static void twaiEnd() {
   twai_stop();
   twai_driver_uninstall();
   gTwaiReady = false;
+  gLinkEpoch++;
+  memset(gEcho, 0, sizeof(gEcho));      // 旧代次的回显指纹全部作废
 }
 
 static void twaiBegin(bool normalMode) {
@@ -58,6 +75,8 @@ static void twaiBegin(bool normalMode) {
     gTwaiReady = (twai_start() == ESP_OK);
   }
   gTwaiNormal = normalMode;
+  gLinkEpoch++;
+  memset(gEcho, 0, sizeof(gEcho));
 }
 
 static bool canSend(uint32_t id, const uint8_t *data, uint8_t dlc) {
@@ -69,7 +88,14 @@ static bool canSend(uint32_t id, const uint8_t *data, uint8_t dlc) {
   m.data_length_code = dlc;
   for (uint8_t i = 0; i < dlc; i++) m.data[i] = data[i];
   if (xSemaphoreTake(gTxMutex, pdMS_TO_TICKS(5)) != pdTRUE) { rt.txFail++; return false; }
-  esp_err_t e = twai_transmit(&m, pdMS_TO_TICKS(3));
+  const uint32_t epoch = gLinkEpoch;
+  esp_err_t e = twai_transmit(&m, pdMS_TO_TICKS(CAN_TX_RETRY_WAIT_MS));
+  if (e == ESP_ERR_TIMEOUT && gLinkEpoch == epoch && gTwaiReady && gTwaiNormal) {
+    // 队列堵住：清空待发队列，同代次内重试一次；跨代/离线直接放弃
+    twai_clear_transmit_queue();
+    rt.txRetry++;
+    e = twai_transmit(&m, pdMS_TO_TICKS(CAN_TX_RETRY_WAIT_MS));
+  }
   xSemaphoreGive(gTxMutex);
   if (e == ESP_OK) {
     rt.txOk++;
@@ -125,7 +151,10 @@ static void canTask(void *) {
       if (twai_get_status_info(&st) == ESP_OK) {
         rt.errCount = (uint32_t)st.rx_error_counter + (uint32_t)st.tx_error_counter;
         if (st.state == TWAI_STATE_BUS_OFF) {
+          gLinkEpoch++;                        // 作废在途重试与回显指纹
+          twai_clear_transmit_queue();
           twai_initiate_recovery();
+          memset(gEcho, 0, sizeof(gEcho));
           logEvent(2, "CAN BUS-OFF → 自动恢复");
         } else if (st.state == TWAI_STATE_STOPPED) {
           twai_start();

@@ -51,17 +51,13 @@ static void settingsLoadRaw(Preferences &p) {
   cfg.r79_bit18_clear = p.getBool("b18",     false);
   cfg.vision_speed    = p.getBool("vis",     false);
   cfg.dms_off         = p.getBool("dms",     false);
-  cfg.nag             = p.getBool("nag",     false);
   cfg.tsl9            = p.getBool("tsl9",    false);
+  cfg.tsl9_12s        = p.getBool("tsl9w",   true);
+  cfg.tsl9_v82        = p.getBool("tsl9v",   false);
   cfg.isa             = p.getBool("isa",     false);
   cfg.handsoff        = p.getBool("ho",      false);
   cfg.ulc             = p.getUChar("ulc",    0);
   cfg.ulc_snooze      = p.getBool("snooze",  false);
-  cfg.nag_torque_min  = p.getFloat("nmin",   1.80f);
-  cfg.nag_torque_max  = p.getFloat("nmax",   2.60f);
-  cfg.nag_wait_min    = p.getFloat("wmin",   0.90f);
-  cfg.nag_wait_max    = p.getFloat("wmax",   3.00f);
-  cfg.nag_refractory  = p.getFloat("nref",   0.60f);
   if (cfg.ulc > 3) cfg.ulc = 0;
 }
 
@@ -81,17 +77,13 @@ static void settingsWrite(Preferences &p) {
   p.putBool("b18",     cfg.r79_bit18_clear);
   p.putBool("vis",     cfg.vision_speed);
   p.putBool("dms",     cfg.dms_off);
-  p.putBool("nag",     cfg.nag);
   p.putBool("tsl9",    cfg.tsl9);
+  p.putBool("tsl9w",   cfg.tsl9_12s);
+  p.putBool("tsl9v",   cfg.tsl9_v82);
   p.putBool("isa",     cfg.isa);
   p.putBool("ho",      cfg.handsoff);
   p.putUChar("ulc",    cfg.ulc);
   p.putBool("snooze",  cfg.ulc_snooze);
-  p.putFloat("nmin",   cfg.nag_torque_min);
-  p.putFloat("nmax",   cfg.nag_torque_max);
-  p.putFloat("wmin",   cfg.nag_wait_min);
-  p.putFloat("wmax",   cfg.nag_wait_max);
-  p.putFloat("nref",   cfg.nag_refractory);
 }
 
 void settingsSaveNow() {

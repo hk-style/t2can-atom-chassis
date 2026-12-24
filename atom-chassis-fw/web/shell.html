@@ -1,0 +1,390 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>ATOM · Chassis CAN</title>
+<style>
+:root{
+  --bg:#0b0d11; --card:#14181f; --card2:#191e27; --line:#232a35; --line2:#2c3542;
+  --tx:#e9eef6; --tx2:#98a2b3; --tx3:#6b7686;
+  --ok:#3ecf8e; --warn:#f0a63a; --bad:#ef5b5b; --blue:#5aa7ff;
+  --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--bg);color:var(--tx);
+  font:14px/1.5 -apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+  -webkit-font-smoothing:antialiased}
+.wrap{max-width:520px;margin:0 auto;padding:14px 14px 40px}
+
+/* ── top ── */
+.top{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:4px 2px 14px}
+.brand{display:flex;align-items:center;gap:10px;min-width:0}
+.dot{width:9px;height:9px;border-radius:50%;background:var(--ok);flex:none;
+  box-shadow:0 0 0 3px rgba(62,207,142,.14)}
+.t1{font-size:15px;font-weight:650;letter-spacing:.2px}
+.t2{font-size:11px;color:var(--tx3);font-family:var(--mono);margin-top:1px}
+.pill{flex:none;font:600 10px/1 var(--mono);letter-spacing:.6px;padding:6px 9px;border-radius:999px;
+  border:1px solid var(--line2);color:var(--tx2);background:var(--card)}
+.pill.armed{color:#1a1205;background:var(--warn);border-color:var(--warn)}
+
+/* ── stats ── */
+.grid4{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-bottom:10px}
+.cell{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:9px 10px 8px}
+.cell .k{font-size:10px;color:var(--tx3);letter-spacing:.4px}
+.cell .v{font:650 19px/1.25 var(--mono);margin-top:3px}
+.cell .u{font-size:10px;color:var(--tx3)}
+.cell.warn .v{color:var(--warn)}
+.cell.ok .v{color:var(--ok)}
+
+/* ── card ── */
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:13px 14px;margin-bottom:10px}
+.card.dim{opacity:.62}
+.card-h{display:flex;align-items:baseline;justify-content:space-between;gap:8px;margin-bottom:9px}
+.card-h h2{margin:0;font-size:13px;font-weight:650;letter-spacing:.2px}
+.card-h .hint{font-size:10px;color:var(--tx3);font-family:var(--mono)}
+
+/* ── row + switch ── */
+.row{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:9px 0;border-top:1px solid var(--line)}
+.row:first-of-type{border-top:0}
+.rn{font-size:13.5px;font-weight:550;display:flex;align-items:center;gap:7px;flex-wrap:wrap}
+.tag{font:600 10px/1 var(--mono);color:var(--tx2);background:#1c222c;border:1px solid var(--line2);
+  padding:3px 5px;border-radius:5px}
+.rd{font-size:11.5px;color:var(--tx2);margin-top:2px;line-height:1.45}
+.sw{position:relative;flex:none;width:44px;height:26px;display:inline-block}
+.sw input{position:absolute;opacity:0;width:0;height:0}
+.sw i{position:absolute;inset:0;border-radius:999px;background:#242c38;border:1px solid var(--line2);
+  transition:background .15s,border-color .15s;cursor:pointer}
+.sw i:after{content:"";position:absolute;top:3px;left:3px;width:18px;height:18px;border-radius:50%;
+  background:#c9d2df;transition:transform .15s,background .15s}
+.sw input:checked + i{background:rgba(90,167,255,.28);border-color:var(--blue)}
+.sw input:checked + i:after{transform:translateX(18px);background:var(--blue)}
+.sw.sw-warn input:checked + i{background:rgba(240,166,58,.25);border-color:var(--warn)}
+.sw.sw-warn input:checked + i:after{background:var(--warn)}
+
+/* ── chips ── */
+.chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:9px}
+.chip{font-size:11px;color:var(--tx2);background:var(--card2);border:1px solid var(--line);
+  border-radius:8px;padding:4px 8px;display:inline-flex;gap:6px;align-items:center}
+.chip b{font-family:var(--mono);font-weight:600;color:var(--tx)}
+.chip.good b{color:var(--ok)}
+.chip.warn b{color:var(--warn)}
+
+/* ── keys ── */
+.keyrow{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:9px 0;border-top:1px solid var(--line)}
+.keyrow:first-of-type{border-top:0}
+.kinfo b{display:block;font-size:13px;font-weight:600}
+.kinfo span{font-size:11.5px;color:var(--tx2)}
+.note{font-size:11px;color:var(--tx3);margin:7px 0 0;line-height:1.5}
+
+/* ── segmented ── */
+.seg{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin-top:4px}
+.seg button{appearance:none;border:1px solid var(--line2);background:var(--card2);color:var(--tx2);
+  font:600 11px/1 var(--mono);padding:9px 4px;border-radius:9px;cursor:pointer;letter-spacing:.2px}
+.seg button.on{background:rgba(90,167,255,.22);border-color:var(--blue);color:#dceaff}
+
+/* ── sliders ── */
+.sl{margin-top:8px}
+.sl-h{display:flex;justify-content:space-between;font-size:11px;color:var(--tx2);margin-bottom:3px}
+.sl-h b{font-family:var(--mono);color:var(--tx);font-weight:600}
+input[type=range]{-webkit-appearance:none;appearance:none;width:100%;height:22px;background:transparent;margin:0}
+input[type=range]::-webkit-slider-runnable-track{height:4px;border-radius:4px;background:#252e3a}
+input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:16px;height:16px;border-radius:50%;
+  background:var(--blue);margin-top:-6px;border:0}
+input[type=range]::-moz-range-track{height:4px;border-radius:4px;background:#252e3a}
+input[type=range]::-moz-range-thumb{width:16px;height:16px;border-radius:50%;background:var(--blue);border:0}
+
+details{margin-top:2px;border-top:1px solid var(--line);padding-top:4px}
+details summary{cursor:pointer;font-size:12px;color:var(--blue);padding:6px 0;list-style:none;user-select:none}
+details summary::-webkit-details-marker{display:none}
+details summary:before{content:"+";display:inline-block;width:14px;font-family:var(--mono)}
+details[open] summary:before{content:"−"}
+details .sl{padding:0 2px}
+
+/* ── buttons ── */
+.btn{appearance:none;border:1px solid var(--line2);background:var(--card2);color:var(--tx);
+  font-size:12px;font-weight:600;padding:8px 12px;border-radius:9px;cursor:pointer}
+.btn:active{background:#222b38}
+.btn.wide{width:100%;margin-top:10px}
+.btn:disabled{opacity:.4;cursor:default}
+
+/* ── telemetry strip ── */
+.tele{display:grid;grid-template-columns:repeat(2,1fr);gap:8px}
+.tele div{background:var(--card2);border:1px solid var(--line);border-radius:10px;padding:8px 9px}
+.tele .k{font-size:10px;color:var(--tx3)}
+.tele .v{font:650 16px/1.3 var(--mono);margin-top:2px}
+.tele .v small{font:400 10px var(--mono);color:var(--tx3);margin-left:2px}
+
+/* ── log ── */
+#log{list-style:none;margin:0;padding:0;font:11.5px/1.7 var(--mono);color:var(--tx2);
+  max-height:112px;overflow:auto}
+#log li{border-top:1px solid var(--line);padding:3px 0}
+#log li:first-child{border-top:0}
+#log time{color:var(--tx3);margin-right:8px}
+
+/* ── RGB LED (GPIO27) ── */
+.ledwrap{display:flex;align-items:center;gap:14px}
+.led{width:46px;height:46px;border-radius:50%;flex:none;position:relative;
+  background:#ff4d4d;box-shadow:0 0 0 3px #1b212b,0 0 22px rgba(255,77,77,.6)}
+.led::after{content:"";position:absolute;inset:7px 7px 50% 7px;border-radius:50%;background:rgba(255,255,255,.25);filter:blur(2px)}
+.led.green{background:#2fe08a;box-shadow:0 0 0 3px #1b212b,0 0 22px rgba(47,224,138,.6)}
+.led.blue{background:#3f8fff;box-shadow:0 0 0 3px #1b212b,0 0 22px rgba(63,143,255,.6);animation:ledPulse 1.8s ease-in-out infinite}
+.led.red-blink{background:#ff4d4d;box-shadow:0 0 0 3px #1b212b,0 0 22px rgba(255,77,77,.6);
+  animation:ledBlink 1s steps(1,end) infinite}
+@keyframes ledBlink{0%,49%{opacity:1}50%,100%{opacity:.12}}
+.led.rainbow{background:conic-gradient(#ff3b3b,#ffb02e,#f5e642,#3be07a,#3bb8ff,#9a6bff,#ff3b3b);
+  box-shadow:0 0 0 3px #1b212b,0 0 24px rgba(140,160,255,.6);animation:ledSpin 1.6s linear infinite}
+@keyframes ledSpin{to{filter:hue-rotate(360deg)}}
+@keyframes ledPulse{50%{opacity:.55}}
+
+/* ── footer ── */
+footer{font-size:11px;color:var(--tx3);line-height:1.65;padding:2px 4px 0}
+footer b{color:var(--tx2);font-weight:600}
+</style>
+</head>
+<body>
+<main class="wrap">
+
+  <header class="top">
+    <div class="brand">
+      <span class="dot" id="dot"></span>
+      <div>
+        <div class="t1">ATOM · Chassis CAN</div>
+        <div class="t2" id="subline">X179 13/14 · 500 kbps · fw 1.0.1-chassis</div>
+      </div>
+    </div>
+    <span class="pill" id="pillMode">LISTEN ONLY</span>
+  </header>
+
+  <section class="grid4">
+    <div class="cell"><div class="k">RX</div><div class="v" id="vRx">412</div><div class="u">帧/秒</div></div>
+    <div class="cell" id="cellTx"><div class="k">TX</div><div class="v" id="vTx">0</div><div class="u">帧/秒</div></div>
+    <div class="cell"><div class="k">错误帧</div><div class="v" id="vErr">0</div><div class="u">累计</div></div>
+    <div class="cell"><div class="k">AP 状态</div><div class="v" id="vAp">OFF</div><div class="u">0x399</div></div>
+  </section>
+
+  <!-- ── 物理按键 ── -->
+  <section class="card keys">
+    <div class="card-h"><h2>物理按键</h2><span class="hint">网页与固件实时同步（700 ms 轮询）</span></div>
+    <div class="keyrow">
+      <div class="kinfo"><b>正面键 · 短按</b><span>G39 · 切换 CAN 注入（状态写入 NVS）</span></div>
+      <label class="sw sw-warn"><input type="checkbox" data-key="inject" id="swInject"><i></i></label>
+    </div>
+    <div class="keyrow">
+      <div class="kinfo"><b>正面键 · 长按 1.5 s</b><span>G39 · 开 / 关 WiFi AP（不保存，上电恒关）</span></div>
+      <label class="sw"><input type="checkbox" data-key="wifi" id="swWifi"><i></i></label>
+    </div>
+    <div class="keyrow">
+      <div class="kinfo"><b>侧面键</b><span>硬件 RESET · 接 EN，只能复位，软件读不到</span></div>
+      <span class="tag">不可编程</span>
+    </div>
+    <p class="note" id="wifiNote"><b>上电恢复</b>：注入开关及各项功能开关存在 NVS，上电原样恢复，除非手动改动。WiFi 不保存、上电恒关；G39 长按 1.5 s 打开，AP 名称 <b>ATOM-CHASSIS</b>，密码 <b>chassis123</b>，浏览器访问 <b>192.168.4.1</b>；再长按关闭，页面会断开。</p>
+  </section>
+
+  <!-- ── RGB 指示灯 ── -->
+  <section class="card" id="cardLed">
+    <div class="card-h"><h2>RGB 指示灯</h2><span class="hint">GPIO27 · SK6812 · 单颗</span></div>
+    <div class="ledwrap">
+      <div class="led red" id="led"></div>
+      <div>
+        <div class="rn" id="ledState">红色 · 上电待机</div>
+        <div class="rd" id="ledHint">等待配置：未注入或 WiFi 未开启。</div>
+      </div>
+    </div>
+    <div class="chips">
+      <span class="chip" style="border-color:#5a2626">红常亮 <b style="color:#ff6b6b">上电 / 待机</b></span>
+      <span class="chip" style="border-color:#5a2626">红 1 Hz <b style="color:#ff6b6b">注入失败</b></span>
+      <span class="chip" style="border-color:#204a38">绿 <b style="color:#2fe08a">TLSSC + 注入成功</b></span>
+      <span class="chip" style="border-color:#26395c">蓝 <b style="color:#5aa7ff">WiFi AP 开启</b></span>
+      <span class="chip" style="border-color:#3a3560">彩虹 <b style="color:#b9a6ff">AP 激活</b></span>
+    </div>
+    <p class="note">优先级：<b>AP 彩虹</b> &gt; <b>TLSSC 绿</b> &gt; <b>注入失败红闪</b> &gt; <b>WiFi 蓝</b> &gt; <b>待机红常亮</b>。GPIO27 是板载灯，不占 8-pin 排针，与 ATOMIC CAN Base 的 G19/G22 无冲突。</p>
+  </section>
+
+  <!-- ── TLSSC Restore ── -->
+  <section class="card" id="card331">
+    <div class="card-h"><h2>TLSSC Restore</h2><span class="hint">0x331 · DAS_autopilotConfig</span></div>
+    <div class="row">
+      <div class="rl">
+        <div class="rn">启用 TLSSC Restore</div>
+        <div class="rd">收到 0x331 后保留 byte0 高 2 位，低 6 位改写为 0x1B（SELF_DRIVING）再回显。</div>
+      </div>
+      <label class="sw sw-warn"><input type="checkbox" data-key="tlssc_restore"><i></i></label>
+    </div>
+    <div class="row">
+      <div class="rl">
+        <div class="rn">免重启补发 <span class="tag">no-reboot</span></div>
+        <div class="rd">改写后的配置缓存进 NVS；上电后 60 s 内以 10 Hz 主动补发，车机休眠/重启后开关不再消失。</div>
+      </div>
+      <label class="sw"><input type="checkbox" data-key="no_reboot"><i></i></label>
+    </div>
+    <div class="chips">
+      <span class="chip">原值 <b id="c331Raw">0x03</b></span>
+      <span class="chip good">发送 <b>0x1B</b></span>
+      <span class="chip">改写 <b id="c331Cnt">0</b></span>
+      <span class="chip" id="cNrWin">补发窗口 <b>—</b></span>
+    </div>
+    <button class="btn wide" id="btnBurst" type="button">立即补发一轮（10 Hz × 60 帧）</button>
+  </section>
+
+  <!-- ── TLSSC 开关位 ── -->
+  <section class="card" id="cardBit38">
+    <div class="card-h"><h2>TLSSC 开关位</h2><span class="hint">0x3FD mux0 · bit38 + bit39</span></div>
+    <div class="row">
+      <div class="rl">
+        <div class="rn">强制置位 bit38 + bit39</div>
+        <div class="rd">每帧 0x3FD mux0 回显时置 1；退出或 AP 结束后补发一帧 38/39=0，回到原车状态。</div>
+      </div>
+      <label class="sw sw-warn"><input type="checkbox" data-key="tlssc_bit38"><i></i></label>
+    </div>
+    <div class="chips">
+      <span class="chip" id="cOwn">归属 <b>STOCK</b></span>
+      <span class="chip">注入 <b id="c38Cnt">0</b></span>
+      <span class="chip">退出清零 <b id="c38Clr">0</b></span>
+    </div>
+  </section>
+
+  <!-- ── 召唤 / EU R79 ── -->
+  <section class="card" id="card3fd1">
+    <div class="card-h"><h2>召唤 / EU R79</h2><span class="hint">0x3FD mux1</span></div>
+    <div class="row">
+      <div class="rl">
+        <div class="rn">R79 绕过</div>
+        <div class="rd">仅在 AP 激活（0x399 3–6 且新鲜）时，每帧 mux1 清 bit19（applyEceR79=0）、置 bit47（hardCoreSummon=1）。</div>
+      </div>
+      <label class="sw sw-warn"><input type="checkbox" data-key="r79"><i></i></label>
+    </div>
+    <div class="row">
+      <div class="rl">
+        <div class="rn">附加：清除 bit18</div>
+        <div class="rd">SmartSummonOnly = 0，松开召唤模式限制；与 R79 同帧合成。</div>
+      </div>
+      <label class="sw"><input type="checkbox" data-key="r79_bit18_clear"><i></i></label>
+    </div>
+    <div class="row">
+      <div class="rl">
+        <div class="rn">视觉限速响应</div>
+        <div class="rd">AP 激活时清 bit49，恢复视觉限速参与巡航速度；与 R79 写同一帧，固件合并后只发一帧。</div>
+      </div>
+      <label class="sw"><input type="checkbox" data-key="vision_speed"><i></i></label>
+    </div>
+    <div class="row">
+      <div class="rl">
+        <div class="rn">DMS 单独关闭</div>
+        <div class="rd">AP 激活时清除 bit43（DMS 使能位），关闭驾驶员监控提醒。</div>
+      </div>
+      <label class="sw"><input type="checkbox" data-key="dms_off"><i></i></label>
+    </div>
+  </section>
+
+  <!-- ── 0x399 TSL9 / ISA ── -->
+  <section class="card" id="card399">
+    <div class="card-h"><h2>脱手与提示</h2><span class="hint">0x399 · TSL9 / ISA</span></div>
+    <div class="row">
+      <div class="rl">
+        <div class="rn">TSL9 免握</div>
+        <div class="rd">AP 激活后前 12 s 窗口内，把 0x399 的 handsOn 2/3/4 改为 1（握持）；每次改写 counter+1 并重算校验 byte7。</div>
+      </div>
+      <label class="sw sw-warn"><input type="checkbox" data-key="tsl9"><i></i></label>
+    </div>
+    <div class="row">
+      <div class="rl">
+        <div class="rn">仅 AP 前 12 s 窗口</div>
+        <div class="rd">T2 默认：只在 AP 激活后的前 12 s 改写；关闭后整个 AP 会话都改写（需自行验证）。</div>
+      </div>
+      <label class="sw"><input type="checkbox" data-key="tsl9_12s"><i></i></label>
+    </div>
+    <div class="row">
+      <div class="rl">
+        <div class="rn">V8.2 旧序列</div>
+        <div class="rd">开 = 仅 4→1（V8.2 Original）；关 = Extended 2/3/4→1（T2 默认）。</div>
+      </div>
+      <label class="sw"><input type="checkbox" data-key="tsl9_v82"><i></i></label>
+    </div>
+    <div class="row">
+      <div class="rl">
+        <div class="rn">ISA 提示音抑制</div>
+        <div class="rd">AP 激活期间置 byte1 bit5（bit13，DAS_suppressSpeedWarning=1）；独立于 handsOn，同样 counter+1 并重算 byte7。</div>
+      </div>
+      <label class="sw"><input type="checkbox" data-key="isa"><i></i></label>
+    </div>
+    <div class="row">
+      <div class="rl">
+        <div class="rn">Hands-Off <span class="tag">实验</span></div>
+        <div class="rd">AP 激活时置 0x3F8 bit14；与 DMS 单独关闭二选一，别同时开。</div>
+      </div>
+      <label class="sw"><input type="checkbox" data-key="handsoff"><i></i></label>
+    </div>
+    <div class="chips">
+      <span class="chip">0x399 收帧 <b id="c399Rx">0</b></span>
+      <span class="chip">TSL9 改写 <b id="c399Ho">0</b></span>
+      <span class="chip">ISA 改写 <b id="c399Isa">0</b></span>
+      <span class="chip">DAS 手扶态 <b id="cDasHands">0</b></span>
+    </div>
+    <p class="note">本路所有 AP 门控都读 <b>0x399</b>（T2 标准 3/Y 的 Chassis CAN B 路由）。若“0x399 收帧”一直为 0：TLSSC 开关位 / R79 / 视觉限速 / DMS / 0x3F8 / TSL9 / ISA 都不会动作，仅 0x331 TLSSC Restore 独立可用。</p>
+  </section>
+
+  <!-- ── ULC ── -->
+  <section class="card" id="cardUlc">
+    <div class="card-h"><h2>ULC 盲区强度</h2><span class="hint">0x3F8 · 0x3FD mux1 bit36</span></div>
+    <div class="seg" id="segUlc">
+      <button type="button" data-ulc="STOCK">STOCK</button>
+      <button type="button" data-ulc="STANDARD">STD</button>
+      <button type="button" data-ulc="AGGRESSIVE">AGGR</button>
+      <button type="button" data-ulc="MADMAX">MAD MAX</button>
+    </div>
+    <div class="row" style="margin-top:10px">
+      <div class="rl">
+        <div class="rn">ULC Snooze</div>
+        <div class="rd">临时压制盲区干预（0x3FD mux1 bit36）；仅在 NOA（0x399 state=5）期间写 bit36，30 s 到点自动关闭。</div>
+      </div>
+      <label class="sw"><input type="checkbox" data-key="ulc_snooze"><i></i></label>
+    </div>
+  </section>
+
+  <!-- ── 遥测 ── -->
+  <section class="card">
+    <div class="card-h"><h2>遥测</h2><span class="hint">只读 · 0x118（Chassis）</span></div>
+    <div class="tele">
+      <div><div class="k">档位</div><div class="v" id="tGear">—</div></div>
+      <div><div class="k">DAS 状态 (0x399)</div><div class="v" id="tDas">0</div></div>
+    </div>
+    <p class="note">0x370 / 0x257 / 0x129 在 T2 属 Party CAN A，本单路不实现；扭矩 Nag 已删除，免握只走本路 0x399 的 TSL9。</p>
+  </section>
+
+  <!-- ── 日志 ── -->
+  <section class="card">
+    <div class="card-h"><h2>事件日志</h2><span class="hint" id="logHint">最近 8 条</span></div>
+    <ul id="log"></ul>
+  </section>
+
+  <!-- ── 设备操作 ── -->
+  <section class="card" id="cardOps">
+    <div class="card-h"><h2>设备操作</h2><span class="hint">NVS 保留设置</span></div>
+    <div class="row" style="border-top:0">
+      <div class="rl">
+        <div class="rn">重启设备 <span class="tag">esp_restart</span></div>
+        <div class="rd">软重启，不清 NVS：开关设置与 0x331 缓存都保留，重新上电补发窗口照常跑。侧面硬件复位键效果相同但会丢 WiFi 连接。</div>
+      </div>
+      <button class="btn" id="btnReboot" type="button">重启</button>
+    </div>
+    <div class="row">
+      <div class="rl">
+        <div class="rn">恢复默认设置 <span class="tag" style="color:#ef5b5b">清 NVS</span></div>
+        <div class="rd">清空所有保存的开关，回到出厂值（WiFi 关、注入开、其余关）；之后需要重新配置。</div>
+      </div>
+      <button class="btn" id="btnFactory" type="button" style="border-color:#5a2626">重置</button>
+    </div>
+    <p class="note" id="opsNote">两步确认：按钮点第一次变红字，3 秒内再点一次才生效。侧面键是 EN 硬件复位，不能当注入开关；要独立第二键，只能从 G21/G23/G25/G33 里挑一根外接轻触开关。</p>
+  </section>
+
+  <footer>
+    <b>非本路功能已裁掉</b>：自动打灯变道、Pedal Map / AP Drive Profile、电池预热、AP 右滚、Service Mode、Country / Map 伪装、0x293、0x25D，以及 0x370 扭矩 Nag / 0x257 车速 / 0x129 转向 —— 这些都在 Body / Party，Chassis 单路不收也不发。<br>
+    <b>固件</b>：ATOM Lite + Atomic CAN Base（CA-IS3050G）单路 Chassis 500 kbps；本页由设备 192.168.4.1 提供，数据来自 <span style="font-family:var(--mono)">/api/state</span>，操作走 <span style="font-family:var(--mono)">/api/set</span> 与 <span style="font-family:var(--mono)">/api/action</span>。
+  </footer>
+
+</main>
+
+<!--APP_SCRIPT-->
+</body>
+</html>

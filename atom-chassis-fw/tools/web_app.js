@@ -2,10 +2,6 @@
   "use strict";
   const $ = function(id){ return document.getElementById(id); };
   const qsa = function(sel){ return Array.prototype.slice.call(document.querySelectorAll(sel)); };
-  const SLIDER_LABEL = {
-    nag_torque_min:"vTmin", nag_torque_max:"vTmax",
-    nag_wait_min:"vWmin", nag_wait_max:"vWmax", nag_refractory:"vRef"
-  };
   let S = {};
 
   function esc(s){
@@ -39,18 +35,6 @@
   /* ── ULC 四档 ── */
   qsa("#segUlc button").forEach(function(b){
     b.addEventListener("click", function(){ setKey("ulc", b.dataset.ulc); });
-  });
-
-  /* ── 滑块（250 ms 防抖，避免连写 NVS） ── */
-  const sliderTimers = {};
-  qsa("input[type=range][data-num]").forEach(function(r){
-    r.addEventListener("input", function(){
-      const k = r.dataset.num;
-      const lab = SLIDER_LABEL[k];
-      if(lab) $(lab).textContent = parseFloat(r.value).toFixed(2);
-      clearTimeout(sliderTimers[k]);
-      sliderTimers[k] = setTimeout(function(){ setKey(k, r.value); }, 250);
-    });
   });
 
   /* ── 立即补发 ── */
@@ -141,25 +125,16 @@
     $("c38Cnt").textContent = S.c38;
     $("c38Clr").textContent = S.c38_clr;
 
-    $("cNagNow").textContent = (S.nag_now === null) ? "— Nm" : Number(S.nag_now).toFixed(2) + " Nm";
-    $("cNagLvl").textContent = S.nag_lvl;
-    $("cNagEcho").textContent = S.nag_echo;
-    $("cNagDas").textContent = S.das_hands;
-
-    qsa("input[type=range][data-num]").forEach(function(r){
-      const k = r.dataset.num;
-      const lab = SLIDER_LABEL[k];
-      if(lab) $(lab).textContent = Number(S[k]).toFixed(2);
-      if(document.activeElement !== r) r.value = S[k];
-    });
+    $("c399Rx").textContent = S.c399_rx;
+    $("c399Ho").textContent = S.c399_ho;
+    $("c399Isa").textContent = S.c399_isa;
+    $("cDasHands").textContent = S.das_hands;
 
     qsa("#segUlc button").forEach(function(b){
       b.className = (b.dataset.ulc === S.ulc) ? "on" : "";
     });
 
-    $("tSpd").innerHTML = Math.round(S.speed) + "<small>kph</small>";
-    $("tSteer").innerHTML = Number(S.steer).toFixed(1) + "<small>°</small>";
-    $("tGear").textContent = S.gear;
+    $("tGear").textContent = (S.gear && S.gear !== "?") ? S.gear : "—";
     $("tDas").textContent = S.das;
 
     /* 事件日志（固件侧环形缓冲，最新在前） */

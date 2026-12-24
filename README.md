@@ -1,97 +1,94 @@
-# atom-chassis-fw
+# t2can-atom-chassis
 
 把 [t2can-universal-unlock](https://github.com/06066060606060/t2can-universal-unlock) 的 **Chassis 单路 CAN** 功能 + [t2can-no-reboot](https://github.com/baicyber/t2can-no-reboot) 的 0x331 补发，精简移植到 **M5Stack ATOM Lite (ESP32-PICO-D4) + Atomic CAN Base (CA-IS3050G)**，只接 **X179 的 13/14 脚（Chassis CAN，老款 Model 3/Y SOP6–SOP9）**。
 
-> 仅保留 Chassis 这一路能闭环的功能，Body/Party 侧模块、菜单和网页开关已全部删除。
+> 当前版本 **1.0.1-chassis**：按 T2 v3.30.3 源码重新核对帧路由，修正 0x399（TSL9/ISA）的计数器与校验、补 AP/NOA 门控、删除不在本路的 0x370/0x257/0x129。变更明细见 [docs/firmware-notes.md](docs/firmware-notes.md)。
 
-## 功能
+## 功能（全部在 Chassis 单路内闭环）
 
 | 功能 | 帧 / 位 | 说明 |
 |---|---|---|
-| TLSSC Restore + no-reboot | `0x331` | DAS_autopilotConfig 低 6 位 → `0x1B`（高 2 位保留 `0xC0`）。缓存进 NVS，上电 60 s 窗口 @10 Hz 补发，车端有帧就让位；`0x331` 消失 ≥15 s 后再现视为休眠唤醒重开窗 |
-| TLSSC 开关位 | `0x3FD` mux0 bit38/39 | 注入 0x331 时同步置位；退出补发时自动清零 |
-| EU R79 绕过 | `0x3FD` mux1 bit19 清 | |
-| 视觉限速解除 | `0x3FD` mux1 bit49 清 | |
-| DMS 清除 | `0x3FD` mux1 bit43 清 | 源码动作是**清 0**，不是置 1 |
-| ULC 盲区 + Snooze | `0x3F8` byte6 bit4–5（bits 52–53）、mux1 bit36 置 | 三档盲区 + 30 s Snooze |
-| Hands-Off / ISA | `0x3F8` bit14、`0x399` handsOn 置 1、`0x399` ISA `0x20` | 0x399 是否在 Chassis 需实车确认 |
-| Nag 扭矩改写 | `0x370` | 15 s 暖机、AP 激活且车速新鲜 (>1 km/h) 才写；`b7=(Σb0..b6+0x73)&0xFF` |
-| 遥测 | `0x257` 车速、`0x129` 转向、`0x118` 档位 | 用于网页显示与门控 |
+| TLSSC Restore + no-reboot | `0x331` | 保留高 2 位，低 6 位 → `0x1B`。缓存进 NVS（每上电最多写 1 次），60 s 窗口 @10 Hz 补发；仅总线在线（2 s 内有非自发帧）时发，车端有帧就让位；`0x331` 消失 ≥15 s 后再现视为休眠唤醒重开窗 |
+| TLSSC 开关位 | `0x3FD` mux0 bit38/39 | AP 激活时置位；退出/AP 结束后补发清零帧 |
+| EU R79 绕过 | `0x3FD` mux1 bit19 清 | 另：bit47 置 1、可选 bit18 清；AP 门控 |
+| 视觉限速解除 | `0x3FD` mux1 bit49 清 | AP 门控 |
+| DMS 清除 | `0x3FD` mux1 bit43 清 | 源码动作是**清 0**；AP 门控 |
+| ULC 盲区 + Snooze | `0x3F8` byte6 bit4–5（bits 52–53）、`0x3FD` mux1 bit36 置 | 盲区 AP 门控；Snooze 30 s 且需 NOA（0x399 state=5） |
+| Hands-Off | `0x3F8` bit14 置 | AP 门控 |
+| TSL9 免握 | `0x399` handsOn 2/3/4 → 1 | **AP 前 12 s 窗口**内改写（可关窗口），Extended / V8.2（仅 4→1）可选；改写后 counter+1 并重算 `byte7` |
+| ISA 抑制 | `0x399` byte1 bit5 → 1 | AP 激活期间独立于 handsOn；同样 counter+1 + 校验 |
+| 档位遥测 | `0x118` | 只读 |
+| Web / 按键 / 灯 | — | 见操作指南 |
 
-完整逐帧核对表、与 T2 的对应关系及 4 处源码更正见 [docs/firmware-notes.md](docs/firmware-notes.md)。
+所有 AP 门控读 `0x399`（3–6 且 1.5 s 新鲜）；T2 标准 3/Y 路由中 `0x399` 在 Chassis CAN B。若“0x399 收帧”为 0，仅 TLSSC Restore 独立可用。
 
 ## 硬件与接线
 
 - **MCU**：M5Stack ATOM Lite（ESP32-PICO-D4，4 MB Flash / 520 KB SRAM）
-- **CAN**：Atomic CAN Base（CA-IS3050G 隔离收发器，隔离 DC-DC），引脚固定 **G22=CAN_TX、G19=CAN_RX**，对外只接端子 `CANH / CANL`
-- **X179**：`13 → CANH`、`14 → CANL`；`20 → GND`；`1/15 → +12V`（需降压到 5 V 再进 USB-C，切勿直灌）
+- **CAN**：Atomic CAN Base（CA-IS3050G 隔离收发器，隔离 DC-DC）；`G22=CAN_TX`、`G19=CAN_RX`，对外只接端子 `CANH / CANL`
+- **X179**：`13 → CANH`、`14 → CANL`；`20 → GND`；`1/15 → +12V`（经 12V→5V 2A 模块再进 USB-C，切勿直灌）
 - **不要另焊 120 Ω**：整车已带终端，13/14 实测约 60 Ω
 
-```
-ATOM Lite ──(G22/G19)── Atomic CAN Base ──HT3.96── CANH → X179-13
-                                         └─────── CANL → X179-14
-```
+接线图：[docs/wiring-chassis.svg](docs/wiring-chassis.svg)（预览：[docs/_wiring_preview.html](docs/_wiring_preview.html)）
 
-接线图：[docs/wiring-chassis.svg](docs/wiring-chassis.svg)
-
-> **注意**：13/14 为 Chassis 仅适用于老款 3/Y（SOP6–SOP9）。新款 Y/YL 的 X179 13/14 为空位，Chassis 已移至 X177；上车前先用万用表量 13/14 是否为 ≈60 Ω。
+> **注意**：13/14 为 Chassis 仅适用于老款 3/Y（SOP6–SOP9）。新款 Y/YL 的 X179 13/14 为空位，Chassis 已移至 X177。
 
 ## 构建
 
-- 工具链：Arduino CLI + **esp32:esp32 2.0.17**，FQBN `esp32:esp32:m5stack-atom`
-- 依赖：仅 `Adafruit NeoPixel`（1.16.0）
-- 源码在 `atom-chassis-fw/`，网页由 `atom-chassis-fw/tools/build_web.py` 生成到 `web/index.html` 并 gzip 进 `web_ui.h`
+- 工具链：Arduino CLI + **esp32:esp32 2.0.17**，FQBN `esp32:esp32:m5stack-atom`，`--warnings all` 零警告
+- 依赖：仅 `Adafruit NeoPixel` 1.16.0
+- 源码在 `atom-chassis-fw/`；网页骨架 `web/shell.html` + `tools/web_app.js` 由 `tools/build_web.py` 合成 `web/index.html` 并 gzip 进 `web_ui.h`
 
 ```bash
-arduino-cli compile --fqbn esp32:esp32:m5stack-atom atom-chassis-fw
+python atom-chassis-fw/tools/build_web.py
+arduino-cli compile --fqbn esp32:esp32:m5stack-atom --warnings all atom-chassis-fw
 ```
 
 ## 烧录
 
-预编译产物在 `firmware/`：
-
 | 文件 | 大小 | 烧录地址 |
 |---|---|---|
-| `atom-chassis-fw-1.0.0-merged.bin` | 877,728 B | `0x0`（推荐） |
-| `atom-chassis-fw-1.0.0.bin` | 812,192 B | `0x10000` |
+| `firmware/atom-chassis-fw-1.0.1-merged.bin` | 869,904 B | `0x0`（推荐） |
+| `firmware/atom-chassis-fw-1.0.1.bin` | 804,368 B | `0x10000` |
 
 ```bash
-esptool.py --chip esp32 --baud 460800 write_flash 0x0 firmware/atom-chassis-fw-1.0.0-merged.bin
+esptool.py --chip esp32 --baud 460800 write_flash 0x0 firmware/atom-chassis-fw-1.0.1-merged.bin
 ```
 
-编译占用：Flash 61%（805,621 B）、RAM 14%（46,332 B）。
+占用：Flash 60%（797,797 B）、RAM 14%（46,184 B）。
 
 ## 操作
 
-- 上电：WiFi 关闭，按上次 NVS 配置自动注入（默认注入开）
-- **G39 短按**：切换 CAN 注入（写入 NVS 记忆）；**长按 1.5 s**：开/关 WiFi AP（`ATOM-CHASSIS` / `chassis123`，`192.168.4.1`）；上电 3 s 内不响应
-- 侧面键为 EN 硬件复位，不可编程
-- 灯（G27）：AP 激活彩虹 > 注入失败红闪 > 注入成功绿 > WiFi 开蓝 > 待机红（1 Hz 慢闪）
+- 上电：WiFi 关闭，按 NVS 配置自动注入（默认注入开）；1.5 s 内不处理帧，3 s 内不响应按键
+- **G39 短按**：切 CAN 注入（写 NVS）；**长按 1.5 s**：开/关 WiFi AP（`ATOM-CHASSIS` / `chassis123`，`192.168.4.1`）
+- 灯（G27）：AP 彩虹 > TLSSC 绿 > 注入失败红 1 Hz 闪 > WiFi 蓝 > 待机红常亮
 
-详细步骤（烧录、台架验证、上车、排错）见 [docs/operation-guide.md](docs/operation-guide.md)。
+详细步骤（烧录、台架、上车、排错）见 [docs/operation-guide.md](docs/operation-guide.md)。
 
 ## 目录结构
 
 ```
 atom-chassis-fw/        固件源码（Arduino 草图）
   atom-chassis-fw.ino   入口：按键、灯、任务启动
-  config.h              引脚与常量
-  can_link.h            TWAI 驱动、自发自收过滤、BUS-OFF 恢复
-  features.h            逐帧改写逻辑 + no-reboot
+  config.h              引脚、窗口与版本
+  can_link.h            TWAI 驱动、重试/清队列、一次性回显过滤、BUS-OFF 恢复
+  features.h            逐帧改写/门控 + no-reboot
   settings.*            NVS 读写与运行统计
-  web.h / web_ui.h      Web 配页面与 gzip 资源
-  web/index.html        页面（由 tools/build_web.py 生成）
-  tools/                页面构建脚本与前端 JS
-firmware/               预编译 bin
+  web.h / web_ui.h      Web 服务与 gzip 页面
+  web/shell.html        页面骨架
+  web/index.html        合成后的页面
+  tools/                build_web.py 与 web_app.js
+firmware/               预编译 bin（1.0.0 与 1.0.1）
 docs/                   核对说明、操作指南、接线图
+atom-chassis-webui.html 1.0.0 时期的网页原型（mock 数据，已过时）
 ```
 
 ## 已知限制
 
-- `0x399` 是否出现在本车 Chassis 需 listen-only 抓包确认
-- Nag / TSL9 为简化实现，节奏与 T2 原版不完全一致
-- 无发送重试、无 OTA、无抓包页、无鉴权
-- no-reboot 的真实回显时序与网页加载需台架/实车验证
+- 0x399 在 Chassis B 是 T2 源码路由结论，仍建议上车前 listen-only 确认（网页“0x399 收帧”）
+- TSL9 是整帧克隆实现，未含 T2 的多级 TX 队列；R79 未做手动驾驶/Summon 暂停与多段重试
+- ULC Snooze 为 30 s 定时保持；TLSSC 未做高速/NOA 门控
+- 无发送多段重试、无 OTA、无抓包页、无登录鉴权
 
 ## 致谢
 

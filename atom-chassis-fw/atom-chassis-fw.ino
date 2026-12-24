@@ -3,11 +3,12 @@
 // M5Stack ATOM Lite (ESP32-PICO-D4) + Atomic CAN Base (CA-IS3050G)
 // 单路 Chassis CAN（X179 13/14）· 500 kbps
 //
-// 功能：
-//   TLSSC Restore 0x331（含 no-reboot 补发）/ TLSSC 开关位 0x3FD mux0 bit38+39
-//   R79 0x3FD mux1 / 视觉限速 bit49 / DMS bit43 / ULC 盲区 0x3F8 bits52-53 / Snooze bit36
-//   Nag Killer 0x370 / TSL9 0x399 handsOn / ISA 0x399 bit5 / Hands-Off 0x3F8 bit14
-//   遥测 0x257 / 0x129 / 0x118
+// 功能（全部落在 Chassis 单路；对照 T2 v3.30.3 标准 3/Y 路由）：
+//   TLSSC Restore 0x331（含 no-reboot 补发）/ TLSSC 开关位 0x3FD mux0 bit38+39（AP 门控）
+//   R79 0x3FD mux1 / 视觉限速 bit49 / DMS bit43 / ULC 盲区 0x3F8 bits52-53 / Snooze bit36（AP/NOA 门控）
+//   TSL9 0x399 handsOn 2/3/4→1（AP 前 12 s 窗口）+ ISA 0x399 byte1 bit5；改后计数+校验
+//   Hands-Off 0x3F8 bit14；遥测 0x118 档位
+//   已删除：0x370 扭矩 Nag / 0x257 车速 / 0x129 转向（T2 中属 Party CAN A，不在本路）
 //
 // 交互：
 //   G39 短按  → 切换 CAN 注入（写入 NVS）

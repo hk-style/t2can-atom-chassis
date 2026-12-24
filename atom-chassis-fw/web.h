@@ -70,25 +70,21 @@ static String stateJson() {
   s += "\"vision_speed\":"; s += (cfg.vision_speed ? "true" : "false"); s += ',';
   s += "\"dms_off\":"; s += (cfg.dms_off ? "true" : "false"); s += ',';
 
-  s += "\"nag\":"; s += (cfg.nag ? "true" : "false"); s += ',';
-  snprintf(num, sizeof(num), "\"nag_torque_min\":%.2f,\"nag_torque_max\":%.2f,", cfg.nag_torque_min, cfg.nag_torque_max);
-  s += num;
-  snprintf(num, sizeof(num), "\"nag_wait_min\":%.2f,\"nag_wait_max\":%.2f,\"nag_refractory\":%.2f,", cfg.nag_wait_min, cfg.nag_wait_max, cfg.nag_refractory);
-  s += num;
-  if (rt.nagNow == 0.0f && rt.nagEcho == 0) s += "\"nag_now\":null,";
-  else { s += "\"nag_now\":"; s += String((double)rt.nagNow, 2); s += ','; }
-  s += "\"nag_lvl\":"; s += String((unsigned)rt.nagLvl); s += ',';
-  s += "\"nag_echo\":"; s += String((unsigned long)rt.nagEcho); s += ',';
-  s += "\"das_hands\":"; s += String((unsigned)rt.dasHands); s += ',';
-
   s += "\"tsl9\":"; s += (cfg.tsl9 ? "true" : "false"); s += ',';
+  s += "\"tsl9_12s\":"; s += (cfg.tsl9_12s ? "true" : "false"); s += ',';
+  s += "\"tsl9_v82\":"; s += (cfg.tsl9_v82 ? "true" : "false"); s += ',';
   s += "\"isa\":"; s += (cfg.isa ? "true" : "false"); s += ',';
   s += "\"handsoff\":"; s += (cfg.handsoff ? "true" : "false"); s += ',';
   s += "\"ulc\":\""; s += ulcName(cfg.ulc); s += "\",";
   s += "\"ulc_snooze\":"; s += (cfg.ulc_snooze ? "true" : "false"); s += ',';
+  s += "\"c399_rx\":"; s += String((unsigned long)rt.c399Rx); s += ',';
+  s += "\"c399_ho\":"; s += String((unsigned long)rt.c399Ho); s += ',';
+  s += "\"c399_isa\":"; s += String((unsigned long)rt.c399Isa); s += ',';
+  s += "\"das_hands\":"; s += String((unsigned)rt.dasHands); s += ',';
 
-  snprintf(num, sizeof(num), "\"speed\":%.1f,\"steer\":%.1f,", rt.speedKph, rt.steerDeg);
-  s += num;
+  s += "\"tx_retry\":"; s += String((unsigned long)rt.txRetry); s += ',';
+  s += "\"echo_filtered\":"; s += String((unsigned long)rt.echoFiltered); s += ',';
+  s += "\"nr_writes\":"; s += String((unsigned long)rt.nrWrites); s += ',';
   s += "\"gear\":\""; s += (char)rt.gear; s += "\",";
   s += "\"das\":"; s += String((unsigned long)rt.apState);
 
@@ -117,7 +113,6 @@ static String stateJson() {
 // ── 参数应用 ──
 static bool applySetting(const String &k, const String &v) {
   const bool b = (v == "1" || v == "true" || v == "on");
-  const float f = v.toFloat();
 
   if (k == "inject") {
     if (cfg.inject != b) {
@@ -152,25 +147,12 @@ static bool applySetting(const String &k, const String &v) {
     cfg.vision_speed = b; logEvent(0, "视觉限速响应 %s", b ? "ON" : "OFF");
   } else if (k == "dms_off") {
     cfg.dms_off = b; logEvent(b ? 1 : 0, "DMS 关闭（clear bit43）%s", b ? "ON" : "OFF");
-  } else if (k == "nag") {
-    if (cfg.nag != b) {
-      cfg.nag = b;
-      if (b) nagReset();
-      else { nagReset(); rt.nagNow = 0; }
-      logEvent(b ? 1 : 0, "Nag Killer %s", b ? "ON" : "OFF");
-    }
-  } else if (k == "nag_torque_min") {
-    cfg.nag_torque_min = constrain(f, 1.0f, 2.2f);
-  } else if (k == "nag_torque_max") {
-    cfg.nag_torque_max = constrain(f, 2.0f, 3.2f);
-  } else if (k == "nag_wait_min") {
-    cfg.nag_wait_min = constrain(f, 0.5f, 2.0f);
-  } else if (k == "nag_wait_max") {
-    cfg.nag_wait_max = constrain(f, 1.5f, 4.5f);
-  } else if (k == "nag_refractory") {
-    cfg.nag_refractory = constrain(f, 0.2f, 1.5f);
   } else if (k == "tsl9") {
-    cfg.tsl9 = b; logEvent(b ? 1 : 0, "TSL9 免握 %s", b ? "ON" : "OFF");
+    cfg.tsl9 = b; logEvent(b ? 1 : 0, "TSL9 免握（0x399 handsOn→1）%s", b ? "ON" : "OFF");
+  } else if (k == "tsl9_12s") {
+    cfg.tsl9_12s = b; logEvent(0, "TSL9 窗口：%s", b ? "AP 前 12 s" : "AP 全程");
+  } else if (k == "tsl9_v82") {
+    cfg.tsl9_v82 = b; logEvent(0, "TSL9 序列：%s", b ? "V8.2（仅 4→1）" : "Extended（2/3/4→1）");
   } else if (k == "isa") {
     cfg.isa = b; logEvent(0, "ISA 抑制 %s", b ? "ON" : "OFF");
   } else if (k == "handsoff") {
@@ -183,7 +165,7 @@ static bool applySetting(const String &k, const String &v) {
     if (cfg.ulc != nv) { cfg.ulc = nv; logEvent(1, "ULC 盲区 → %s", ulcName(nv)); }
   } else if (k == "ulc_snooze") {
     cfg.ulc_snooze = b;
-    if (b) { snoozeArm(millis()); logEvent(1, "ULC Snooze ON（%lu s）", (unsigned long)(ULC_SNOOZE_MS / 1000)); }
+    if (b) { snoozeArm(millis()); logEvent(1, "ULC Snooze ON（%lu s，需 AP state=5）", (unsigned long)(ULC_SNOOZE_MS / 1000)); }
     else { gSnoozeUntilMs = 0; logEvent(0, "ULC Snooze OFF"); }
   } else {
     return false;

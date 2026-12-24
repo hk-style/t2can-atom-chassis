@@ -16,17 +16,13 @@ struct Settings {
   bool r79_bit18_clear  = false;  // clear bit18 (SmartSummonOnly)
   bool vision_speed     = false;  // clear bit49 (0x3FD mux1)
   bool dms_off          = false;  // clear bit43 (DMS enable)
-  bool nag              = false;  // 0x370 扭矩回显
-  bool tsl9             = false;  // 0x399 handsOn 字段 → 1
+  bool tsl9             = false;  // 0x399 handsOn 2/3/4→1（前 12 s 窗口 / 可切 V8.2）
+  bool tsl9_12s         = true;   // TSL9 只在 AP 激活后前 12 s 窗口内改写（T2 默认）
+  bool tsl9_v82         = false;  // false=Extended 2/3/4→1；true=V8.2 仅 4→1
   bool isa              = false;  // 0x399 byte1 bit5
   bool handsoff         = false;  // 0x3F8 bit14
   uint8_t ulc           = 0;      // 0 STOCK / 1 STD / 2 AGGR / 3 MAD MAX
-  bool ulc_snooze       = false;  // 0x3FD mux1 bit36（30 s 自动结束）
-  float nag_torque_min  = 1.80f;
-  float nag_torque_max  = 2.60f;
-  float nag_wait_min    = 0.90f;
-  float nag_wait_max    = 3.00f;
-  float nag_refractory  = 0.60f;
+  bool ulc_snooze       = false;  // 0x3FD mux1 bit36（NOA 门控，30 s 自动结束）
 };
 
 struct EventLog {
@@ -41,18 +37,16 @@ struct Runtime {
   volatile uint32_t txOk = 0, txFail = 0;
   volatile uint32_t apState = 0, apMs = 0;
   volatile uint8_t dasHands = 0;
-  volatile float speedKph = 0, steerDeg = 0;
-  volatile uint32_t speedMs = 0, steerMs = 0;
   volatile char gear = '?';
   volatile uint32_t c331Cnt = 0, c331Raw = 0, c331OkMs = 0;
   volatile bool c331Fail = false;
   volatile uint32_t c38 = 0, c38Clr = 0;
   volatile bool owned = false;
-  volatile uint32_t c399 = 0, c3f8 = 0, c3fd1 = 0;
-  volatile uint32_t nagEcho = 0;
-  volatile float nagNow = 0;
-  volatile uint8_t nagLvl = 0;
-  volatile uint16_t nagStockRaw = 2050;
+  volatile uint32_t c399 = 0, c399Rx = 0, c399Ho = 0, c399Isa = 0;
+  volatile uint32_t c3f8 = 0, c3fd1 = 0;
+  volatile uint32_t txRetry = 0, echoFiltered = 0;
+  volatile uint32_t stockRxMs = 0;    // 最近一次“非自发”帧时间（总线在线判定）
+  volatile uint32_t nrWrites = 0;     // 0x331 缓存落盘次数（每上电最多 1 次）
   volatile uint32_t lastRxMs = 0;
   volatile uint32_t nrSent = 0;
   volatile uint32_t burstAtMs = 0;   // 最近一次手动/自动开窗时间

@@ -4,7 +4,7 @@
 // ─────────────────────────────────────────────────────────────
 #pragma once
 
-#define FW_VERSION "1.0.0-chassis"
+#define FW_VERSION "1.0.1-chassis"
 
 // ── 硬件引脚（ATOM Lite 固定，不可改） ──
 // Atomic CAN Base 走 Atomic Bus：G22 = CAN_TX → 收发器 TXD
@@ -18,6 +18,8 @@
 
 // ── CAN ──
 #define CAN_BITRATE_HZ 500000UL
+#define LINK_LIVE_MS 2000UL          // 只有最近 2 s 收到过“非自发”帧才认为总线在线（补发门控）
+#define CAN_TX_RETRY_WAIT_MS 2UL     // 发送超时后清队列重试一次的等待
 #define CAN_BOOT_SETTLE_MS 1500UL   // 上电后等总线电平稳定再进 NORMAL
 #define CAN_STOCK_FRESH_MS 2000UL   // 0x331 车端新鲜窗口
 #define CAN_STOCK_STALE_MS 3000UL   // 判定总线“安静”的超时
@@ -38,5 +40,7 @@
 #define NR_WAKE_GAP_MS 15000UL
 
 // ── 定时类功能 ──
+#define AP_FRESH_MS 1500UL           // 0x399 AP 状态有效窗口
+#define TSL9_WINDOW_MS 12000UL       // T2 默认：AP 激活后前 12 s 内 downgrade handsOn 2/3/4→1
 #define ULC_SNOOZE_MS 30000UL
 #define LED_BRIGHTNESS 48
