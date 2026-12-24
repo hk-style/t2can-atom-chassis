@@ -4,7 +4,7 @@
 // ─────────────────────────────────────────────────────────────
 #pragma once
 
-#define FW_VERSION "1.0.2-chassis"
+#define FW_VERSION "1.0.3-chassis"
 
 // ── 硬件引脚（ATOM Lite 固定，不可改） ──
 // Atomic CAN Base 走 Atomic Bus：G22 = CAN_TX → 收发器 TXD
@@ -18,20 +18,38 @@
 
 // ── CAN ──
 #define CAN_BITRATE_HZ 500000UL
-#define LINK_LIVE_MS 3000UL          // 只有最近 3 s 收到过“非自发”帧才认为总线在线（补发/发送门控）
+#define LINK_LIVE_MS 3000UL          // 只有最近 3 s 收到过"非自发"帧才认为总线在线
 #define CAN_TX_ATTEMPT_WAITS 3       // canSend 有界重试次数：5 / 15 / 30 ms
-#define CAN_BOOT_SETTLE_MS 1500UL   // 上电后等总线电平稳定再进 NORMAL
+#define CAN_BOOT_SETTLE_MS 1500UL   // 上电后等总线电平稳定再处理帧
 #define CAN_STOCK_FRESH_MS 2000UL   // 0x331 车端新鲜窗口
-#define CAN_STOCK_STALE_MS 3000UL   // 判定总线“安静”的超时
+#define CAN_STOCK_STALE_MS 3000UL   // 判定总线"安静"的超时
+
+// ── 1.0.3：统一 TX 门控 ──
+#define TX_FRESH_MS 25UL             // ECHO 类发送：本帧 rx_ms 必须在此窗口内
+#define OTA_COOLDOWN_MS 3000UL      // 0x318 安装状态清零后仍静默 3 s
+#define AUTOPARK_COOLDOWN_MS 2000UL // 0x39B 自动泊车退出后仍静默 2 s
+#define OTA_STALE_MS 30000UL        // 安装状态帧消失 30 s 后自动释放（防止永久停发）
+#define AUTOPARK_STALE_MS 10000UL   // 自动泊车状态帧消失 10 s 后自动释放
+#define ECHO_TTL_MS 250UL           // 自回显指纹寿命，覆盖 rx_queue_len=32 的最坏排队延迟
+#define RX_QUEUE_HIGH_WATER 24U     // rx_queue_len=32，达到该值记为积压告警
+
+// ── 1.0.3：可用性与自恢复 ──
+#define BOOT_ARM_STABLE_MS 2000UL   // 上电自动恢复注入前，要求总线稳定观察 2 s
+#define TWAI_REINSTALL_MS 1000UL    // 驱动安装失败后的重装间隔
+#define DEADMAN_IDLE_MS 8000UL      // NORMAL 下连续 8 s 无非自发帧 → 退回 LISTEN_ONLY
+#define DEADMAN_ERR_LIMIT 96UL      // 错误计数持续超此值 → 退回 LISTEN_ONLY
+#define WDT_TIMEOUT_S 5             // 任务看门狗超时（秒）
+#define LOG_FLUSH_MAX 2             // 每轮 loop 最多输出的串口日志条数
 
 // ── 按键 ──
 #define BTN_GUARD_MS 3000UL         // 上电 3 s 内不响应（避开下载模式/抖动）
 #define BTN_LONG_MS 1500UL          // 长按阈值
 #define BTN_DEBOUNCE_MS 25UL
 
-// ── WiFi AP（不保存，上电恒关） ──
+// ── WiFi AP（不保存，上电恒关；密码首次上电随机生成并存入 NVS） ──
 #define WIFI_SSID "ATOM-CHASSIS"
-#define WIFI_PASS "chassis123"
+#define AP_PASS_MIN 8
+#define AP_PASS_MAX 32
 
 // ── no-reboot 补发 ──
 #define NR_WINDOW_MS 60000UL

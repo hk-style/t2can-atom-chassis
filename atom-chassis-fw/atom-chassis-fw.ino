@@ -10,6 +10,11 @@
 //   Hands-Off 0x3F8 bit14；遥测 0x118 档位
 //   已删除：0x370 扭矩 Nag / 0x257 车速 / 0x129 转向（T2 中属 Party CAN A，不在本路）
 //
+// 1.0.3 安全层：
+//   统一 TX 门控（每帧 rx_ms 25 ms 新鲜度 / 0x318 OTA / 0x39B Autopark / 3 s bus-awake）
+//   驱动安装失败自动重装、任务看门狗、deadman 自动退回 LISTEN_ONLY
+//   配置快照（loop 写 cfg、CAN 任务读 gCanCfg）、Web CSRF + 仅 POST、AP 密码随机化
+//
 // 交互：
 //   G39 短按  → 切换 CAN 注入（写入 NVS）
 //   G39 长按  → 开 / 关 WiFi AP（不保存，上电恒关）
@@ -33,7 +38,9 @@ static uint32_t gBtnDownMs = 0;
 static bool     gBtnLongFired = false;
 
 static void toggleInject() {
+  gAutoArmPending = false;   // 用户显式操作即取消上电自动武装意图
   cfg.inject = !cfg.inject;
+  cfgSync();
   gWantNormal = cfg.inject;
   if (!cfg.inject) { gTlsOwned = false; rt.owned = false; }
   else if (cfg.tlssc_restore && cfg.no_reboot) nrArmWindow(millis(), 0);
@@ -51,10 +58,10 @@ static void toggleWifi() {
   } else {
     WiFi.mode(WIFI_AP);
     WiFi.setSleep(false);
-    if (WiFi.softAP(WIFI_SSID, WIFI_PASS)) {
+    if (WiFi.softAP(WIFI_SSID, gApPass)) {
       gWifiOn = true;
       webBegin();
-      logEvent(0, "长按：WiFi AP ON · SSID %s", WIFI_SSID);
+      logEvent(0, "长按：WiFi AP ON · SSID %s / %s", WIFI_SSID, gApPass);
     } else {
       logEvent(2, "WiFi AP 启动失败");
     }
@@ -86,6 +93,18 @@ static void serviceButton(uint32_t now) {
   if (gBtnStable && !gBtnLongFired && (uint32_t)(now - gBtnDownMs) >= BTN_LONG_MS) {
     gBtnLongFired = true;
     toggleWifi();
+  }
+}
+
+// ── 1.0.3：把 CAN 任务的 deadman 请求落到配置与 NVS ──
+static void serviceDeadman() {
+  if (!gForceDisarm) return;
+  gForceDisarm = false;
+  if (cfg.inject) {
+    cfg.inject = false;
+    cfgSync();
+    settingsMarkDirty();
+    logEvent(2, "deadman：配置已置为 LISTEN_ONLY（NVS）");
   }
 }
 
@@ -125,7 +144,7 @@ static void serviceLed(uint32_t now) {
     return;
   }
 
-  // 红闪要把“亮/灭”相位算进状态键，否则不会跟着翻转
+  // 红闪要把"亮/灭"相位算进状态键，否则不会跟着翻转
   const uint8_t key = (mode == 1) ? (uint8_t)(1 + (blinkOn ? 0 : 0x40)) : mode;
   if (key == gLedMode) return;
   gLedMode = key;
@@ -153,20 +172,24 @@ void setup() {
 
   gBootMs = millis();
   settingsLoad();
+  apPassLoad();
   nrLoad();
   gTxMutex = xSemaphoreCreateMutex();
+  (void)esp_task_wdt_init(WDT_TIMEOUT_S, true);   // 已由内核初始化时返回 INVALID_STATE，忽略
 
-  // 上电 WiFi 恒关；按 NVS 的 inject 决定先以 LISTEN_ONLY 还是 NORMAL 启动
+  // 上电 WiFi 恒关；一律先 LISTEN_ONLY，观察总线稳定后才允许自动武装 NORMAL
   WiFi.mode(WIFI_OFF);
-  gWantNormal = cfg.inject;
-  twaiBegin(cfg.inject);
+  gWantNormal = false;
+  gAutoArmPending = cfg.inject;
+  twaiBegin(false);
   xTaskCreatePinnedToCore(canTask, "can", 8192, nullptr, 5, nullptr, 0);
 
   if (cfg.tlssc_restore && cfg.no_reboot) nrArmWindow(gBootMs, CAN_BOOT_SETTLE_MS + 500);
   if (cfg.ulc_snooze) snoozeArm(gBootMs);
 
   logEvent(0, "boot %s · Chassis 500k · inject=%d", FW_VERSION, cfg.inject ? 1 : 0);
-  logEvent(0, "上电 WiFi 关闭；默认 LISTEN_ONLY：G39 短按激活注入 / 长按 1.5s 开 WiFi");
+  logEvent(0, "上电恒 LISTEN_ONLY；%s", gAutoArmPending ? "总线稳定 2 s 后自动武装" : "需短按 G39 / 网页激活注入");
+  logEvent(0, "WiFi 恒关；AP 密码 %s", gApPass);
 }
 
 void loop() {
@@ -174,7 +197,8 @@ void loop() {
 
   serviceButton(now);
   webLoop();
-  logFlush();            // 串口输出从 CAN 任务挪到 loop，避免 115200 阻塞收帧
+  logFlush();            // 串口输出从 CAN 任务挪到 loop，每轮最多 2 条
+  serviceDeadman();      // deadman 降级请求 → 落配置
   settingsService(now);
   nrPersistIfDirty();
   serviceSnooze(now);

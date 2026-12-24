@@ -1,7 +1,7 @@
-# 基本操作指南（1.0.2-chassis）
+# 基本操作指南（1.0.3-chassis）
 
 面向：一块 **ATOM Lite + Atomic CAN Base**，接在 **老款 Model 3/Y 的 X179 13/14（Chassis CAN）**。
-顺序：烧录 → 台架听帧 → 上车 → 按键/灯/网页 → 排错。本版相比 1.0.0：删除 0x370 扭矩 Nag 与 0x257/0x129 遥测，修正 0x399 TSL9/ISA（计数+校验+12 s 窗口），补 AP/NOA 门控、总线在线判定、发送重试与 NVS 限写。细节见 `docs/firmware-notes.md`。
+顺序：烧录 → 台架听帧 → 上车 → 按键/灯/网页 → 排错。相比 1.0.0：删除 0x370 扭矩 Nag 与 0x257/0x129 遥测，修正 0x399 TSL9/ISA（计数+校验+12 s 窗口），补 AP/NOA 门控、总线在线判定、发送重试与 NVS 限写；**1.0.3 再补统一 TX 门控、看门狗/deadman、驱动失败重装、配置快照、Web CSRF 与 AP 密码随机化**。细节见 `docs/firmware-notes.md`。
 
 ---
 
@@ -9,20 +9,20 @@
 
 | 文件 | 烧录地址 | 说明 |
 |---|---|---|
-| `firmware/atom-chassis-fw-1.0.2-merged.bin` | **0x0** | 含 bootloader + 分区表 + 应用，整片覆盖，推荐 |
-| `firmware/atom-chassis-fw-1.0.2.bin` | 0x10000 | 只替换应用 |
+| `firmware/atom-chassis-fw-1.0.3-merged.bin` | **0x0** | 含 bootloader + 分区表 + 应用，整片覆盖，推荐 |
+| `firmware/atom-chassis-fw-1.0.3.bin` | 0x10000 | 只替换应用 |
 
 ```bash
 # 方式 A：esptool（推荐）
-esptool --chip esp32 --port COM3 --baud 1500000 write_flash -z 0x0 atom-chassis-fw-1.0.2-merged.bin
+esptool --chip esp32 --port COM3 --baud 1500000 write_flash -z 0x0 atom-chassis-fw-1.0.3-merged.bin
 
 # 方式 B：arduino-cli（用 build/ 目录里已有产物）
 arduino-cli upload -p COM3 --fqbn esp32:esp32:m5stack-atom --input-dir build atom-chassis-fw
 ```
 
-- 串口监视 **115200**，启动应打印 `boot 1.0.2-chassis · Chassis 500k · inject=0`（日志在 loop 输出，不阻塞 CAN）。
+- 串口监视 **115200**，启动应打印 `boot 1.0.3-chassis · Chassis 500k · inject=0`，紧接着两条：`上电恒 LISTEN_ONLY；…` 与 `WiFi 恒关；AP 密码 XXXXXXXXXX`（日志在 loop 输出，每轮最多 2 条，不阻塞 CAN）。
 - 烧录用 USB 桥自动复位，**不需要按键**；连不上就拔插 USB 或把 `--baud` 降到 460800。
-- 从 1.0.0 升级：直接烧 `-merged.bin` 到 0x0 即可；旧 NVS 里的 `nag` 等键不再读取，开关会按原值保留（`tsl9w` 默认开、`tsl9v` 默认关）。
+- 从旧版升级：直接烧 `-merged.bin` 到 0x0 即可；旧 NVS 里的 `nag` 等键不再读取，开关按原值保留（`tsl9w` 默认开、`tsl9v` 默认关）。1.0.3 首次上电会生成随机 `apkey`；若之前用固定密码 `chassis123` 连过 AP，**需改用串口日志或网页显示的密码**重新连接。
 - **正面键 G39 仅输入，侧面键是 EN 硬件复位**（不可编程）。
 
 ---
@@ -30,7 +30,8 @@ arduino-cli upload -p COM3 --fqbn esp32:esp32:m5stack-atom --input-dir build ato
 ## 2. 上电默认状态
 
 - **WiFi 恒关**（不保存，上电需要长按 G39 才开）。
-- **CAN 注入默认关（LISTEN_ONLY）**：出厂/恢复默认后需短按 G39 或网页显式开启；已有 NVS 保存过 `inject=true` 的设备按上次配置恢复。
+- **每次上电一律先 LISTEN_ONLY**：出厂/恢复默认后需短按 G39 或网页显式开启；已有 NVS 保存过 `inject=true` 的设备会等总线稳定观察 **2 s** 后自动武装 NORMAL（日志 `总线稳定 2 s → 自动武装 NORMAL`）。
+- **deadman**：NORMAL 下连续 8 s 无非自发帧或错误计数持续 >96，自动退回 LISTEN_ONLY 并把 `inject` 落回 NVS；网页「安全门控」卡的 `deadman` 计数可见。
 - 其余功能默认关；`TSL9 仅前 12 s 窗口` 默认开（`tsl9w=true`），`V8.2 序列` 默认关。
 - 上电前 1.5 s 不处理帧；3 s 内不响应按键；红灯常亮为待机正常态。
 
@@ -60,7 +61,9 @@ arduino-cli upload -p COM3 --fqbn esp32:esp32:m5stack-atom --input-dir build ato
 
 ## 5. 配网页
 
-1. 长按 G39 1.5 s → 灯变蓝。2. 连 WiFi **`ATOM-CHASSIS` / `chassis123`**。3. 打开 **http://192.168.4.1/**。
+1. 长按 G39 1.5 s → 灯变蓝。2. 连 WiFi **`ATOM-CHASSIS`**，密码为**首次上电随机生成**的 10 位字符（串口启动日志 `AP 密码 …`，也可在网页「设备操作」查看/修改）。3. 打开 **http://192.168.4.1/**。
+
+> 网页写操作只接受 POST，且必须带 `Origin` 与 CSRF token（前端自动回带）；重启/重置还需「确认 token」并做两步确认。用 curl 直接打 `/api/set` 会被 403 拒掉。
 
 | 卡片 | 内容 | 前提 / 门控 |
 |---|---|---|
@@ -71,7 +74,8 @@ arduino-cli upload -p COM3 --fqbn esp32:esp32:m5stack-atom --input-dir build ato
 | **召唤 / EU R79** | R79、清 bit18、视觉限速、DMS 关闭 | 注入 ON + **AP 激活** |
 | **脱手与提示** | TSL9 免握、仅前 12 s 窗口、V8.2 序列、ISA、Hands-Off；显示 0x399 收帧/TSL9 改写/ISA 改写/DAS 手扶态 | 注入 ON + **AP 激活**；TSL9 默认仅 AP 起始 12 s 内；ISA 不受窗口限制 |
 | **ULC 盲区强度** | STOCK/STD/AGGR/MAD MAX（AP 门控）；Snooze 30 s（**NOA state=5** 门控） | 注入 ON |
-| **总线能力侦听** | 0x331/0x399/0x3FD/0x3F8/0x118/0x370/0x39B/0x257/0x129 计数；绿色=本次上电见过；缺帧功能自动不动作 | 只读 |
+| **总线能力侦听** | 0x331/0x399/0x3FD/0x3F8/0x118/**0x318**/0x370/0x39B/0x257/0x129 计数；绿色=本次上电见过；缺帧功能自动不动作 | 只读 |
+| **安全门控** | 驱动 LISTEN_ONLY/NORMAL、OTA、自动泊车、拦截总数（悬停看 driver/bus/fresh/ota/autopark 明细）、RX 积压、安装失败、deadman 次数 | 只读 |
 | 遥测 | 档位（0x118）、DAS 状态（0x399 state） | 只读 |
 | 事件日志 / 设备操作 | 最近 8 条；软重启（保留 NVS）、恢复默认（清 NVS，两步确认） | — |
 
@@ -95,7 +99,9 @@ arduino-cli upload -p COM3 --fqbn esp32:esp32:m5stack-atom --input-dir build ato
 5. **0x3F8**：开 ULC STD 后 `byte6` bit4–5 = 0；开 AGGR = 1；关 `0x399` 后不再改。
 6. **断线/短路**：拔 CANL 只留 CANH，应出现 `CAN BUS-OFF → 自动恢复` 日志；恢复接线后计数继续增长且不重启。
 7. **NVS 限写**：同一上电周期内改变 `0x331` 的其它字节，不应出现反复写入的卡顿（每上电最多 1 次）。
-8. **WiFi**：长按开/关、重启后确认 WiFi 回关、开关按 NVS 恢复；点一次“恢复默认设置”确认回到 `inject=on` 其余关。
+8. **WiFi 与安全层**：长按开/关、重启后确认 WiFi 回关；确认 AP 密码不再固定、可在「设备操作」修改（下次开 AP 生效）；点一次“恢复默认设置”确认回到 `inject=off`（LISTEN_ONLY）其余关。
+9. **TX 门控（1.0.3）**：在发 0x399/0x3FD 的同时，让对端额外发 `0x318`（`byte6 bits0-1` 置 1 模拟 OTA 安装）→ 网页「安全门控」的 OTA 应变「安装中」、`tx` 归零、`拦截` 计数增长（悬停看 `ota`）；停掉该帧并等 3 s 冷却后恢复发送。`0x39B` 的 `byte3 bits0-2` 同理（2 s 冷却）。
+10. **deadman**：开启注入后拔掉对端 CAN（保持 NORMAL），8 s 内应出现 `deadman：连续 8 s 无非自发帧 → 自动退回 LISTEN_ONLY` 日志，网页驱动态回到 LISTEN_ONLY、`deadman` +1。
 
 ---
 
@@ -123,7 +129,9 @@ arduino-cli upload -p COM3 --fqbn esp32:esp32:m5stack-atom --input-dir build ato
 | **“0x399 收帧”一直是 0** | 接的不是 Chassis B 或 `0x399` 不在车内该路；此时所有 AP 门控功能都不动作（TLSSC Restore 除外） |
 | 开了 TLSSC 开关位/R79 但 `tx` 不动 | AP 未激活：看“AP 状态”是否 ACTIVE / 0x399 收帧是否在涨；Snooze 还要 DAS 状态 = 5 |
 | TSL9 改了但过一会儿不生效 | 默认只在 AP 会话前 12 s 窗口内改写；确认网页窗口开关与 DAS 是否重新进入 AP |
-| 注入开且 AP 激活但 `tx` 仍为 0 | 对应功能开关没开；或总线离线（2 s 无外部帧时补发不动作） |
+| 注入开且 AP 激活但 `tx` 仍为 0 | 对应功能开关没开；或总线离线（3 s 无外部帧时补发不动作）；或 OTA/Autopark 门控拦截（看「安全门控」卡的拦截明细）；或 deadman 已降级 |
+| 网页所有开关点了没反应 / 403 | 页面是 1.0.2 缓存（强刷 `Ctrl+F5`）；或用非浏览器工具直接 POST 缺 CSRF/Origin；重启/重置少点一次确认 |
+| 连不上 AP（密码错） | 1.0.3 起密码随机生成，看串口启动日志或网页「设备操作」的当前密码；恢复默认会重新随机 |
 | 改了网页值重启后丢 | 改动后等 ≥0.5 s 再断电 |
 | AP 进不去/报错 | 立即关对应功能并切 LISTEN ONLY；2026.14+ 车机有注入预检 |
 
@@ -132,5 +140,6 @@ arduino-cli upload -p COM3 --fqbn esp32:esp32:m5stack-atom --input-dir build ato
 ## 9. 边界与责任
 
 - 固件只改 CAN 帧，不生成权益、不解除云端授权，断电即恢复原状。
+- `0x318` OTA 安装状态与 `0x39B` 自动泊车位按上游字段定义解析，**位布局未经实车确认**；该帧不存在时门控不会误触发（fail-closed）。TSL9/ISA/R79/DMS/视觉限速/ULC Snooze/Hands-Off 的实车效果均未验证。
 - TLSSC Restore / R79 / DMS / TSL9 属改装/绕过类功能，涉及合规与保修风险；DMS/免握会削弱驾驶员监控，**不要把它当成可以脱手驾驶的依据**；所有测试仅限封闭场地与自有车辆。
 - 任何 AP 异常/报错/转向异常：停车 → 短按 G39 关注入（或拔电）→ 断电重启车辆确认恢复。

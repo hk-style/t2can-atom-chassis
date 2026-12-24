@@ -32,13 +32,11 @@ static inline void fxSetBit(uint8_t *d, int bit, bool v) {
 
 // 0x399 的 AP 状态有效窗口（3..6 为激活；超过 AP_FRESH_MS 没收到视为失效）
 static inline bool apActiveNow(uint32_t now) {
-  return rt.apState >= 3u && rt.apState <= 6u && rt.apMs != 0 &&
-         (uint32_t)(now - rt.apMs) < AP_FRESH_MS;
+  return fwApActive((uint8_t)rt.apState, rt.apMs, now, AP_FRESH_MS);
 }
 // NOA（state == 5）：ULC Snooze 的 T2 门控
 static inline bool apNoaNow(uint32_t now) {
-  return rt.apState == 5u && rt.apMs != 0 &&
-         (uint32_t)(now - rt.apMs) < AP_FRESH_MS;
+  return fwApNoa((uint8_t)rt.apState, rt.apMs, now, AP_FRESH_MS);
 }
 
 // ═════════════════════════════════════════════════════════════
@@ -124,7 +122,7 @@ float nrLeftSec(uint32_t now) {
 static uint32_t nrLastTryMs = 0;   // 只受 gNrMux 保护：失败后按节流再试
 
 static void nrTick(uint32_t now) {
-  if (!cfg.inject || !cfg.tlssc_restore || !cfg.no_reboot) return;
+  if (!gCanCfg.inject || !gCanCfg.tlssc_restore || !gCanCfg.no_reboot) return;
   if (!nrValid) return;
   // 总线不在线（休眠 / 线束未接 / 无其它节点）绝不盲发，避免错误计数堆到 BUS-OFF
   if (!canLinkLive(now)) return;
@@ -147,7 +145,8 @@ static void nrTick(uint32_t now) {
   portEXIT_CRITICAL(&gNrMux);
   if (!go) return;
 
-  if (canSend(0x331, buf, n)) {
+  // REPLAY 类：不要求 25 ms 帧新鲜度，但仍要过统一 TX 门控（OTA / Autopark / bus-awake）
+  if (canSend(0x331, buf, n, FW_TX_REPLAY)) {
     portENTER_CRITICAL(&gNrMux);
     nrLastTxMs = now;       // 只有发送成功才算一个周期
     nrBurst++;
@@ -161,13 +160,13 @@ static void handle331(const twai_message_t &f, uint32_t now) {
   const uint8_t n = f.data_length_code > 8 ? 8 : f.data_length_code;
   uint8_t patched[8] = {};
   memcpy(patched, f.data, n);
-  const uint8_t p0 = (uint8_t)((f.data[0] & 0xC0u) | 0x1Bu);
+  const uint8_t p0 = fwTlsscRestoreByte(f.data[0]);
   patched[0] = p0;
   rt.c331Raw = f.data[0];
 
   // 休眠唤醒：0x331 消失 >15 s 后重现 → 车机 MCU 重读配置，重新开窗
   if (nrLastStockMs && (uint32_t)(now - nrLastStockMs) >= NR_WAKE_GAP_MS) {
-    if (cfg.inject && cfg.tlssc_restore && cfg.no_reboot) {
+    if (gCanCfg.inject && gCanCfg.tlssc_restore && gCanCfg.no_reboot) {
       nrArmWindow(now, 0);
       logEvent(1, "0x331 重现（休眠唤醒）→ 重开 60 s 补发窗口");
     }
@@ -187,7 +186,7 @@ static void handle331(const twai_message_t &f, uint32_t now) {
   portEXIT_CRITICAL(&gNrMux);
   if (changed) nrDirty = true;   // 由 loop 任务写 NVS（每上电最多 1 次）
 
-  if (!cfg.inject || !cfg.tlssc_restore) return;
+  if (!gCanCfg.inject || !gCanCfg.tlssc_restore) return;
   if (p0 == f.data[0]) { rt.c331OkMs = now; return; }
   if (canSend(0x331, patched, n)) {
     rt.c331Cnt++;
@@ -198,8 +197,10 @@ static void handle331(const twai_message_t &f, uint32_t now) {
 // ═════════════════════════════════════════════════════════════
 // 0x3FD — mux0 TLSSC 开关位 / mux1 R79 + 视觉限速 + DMS + Snooze
 // ═════════════════════════════════════════════════════════════
-static bool gTlsOwned = false;        // 已把 bit38/39 置 1（退出时要补发清零帧）
-static uint32_t gSnoozeUntilMs = 0;
+// 这两个变量被 loop 侧（toggleInject / snoozeArm / serviceSnooze）与 CAN 任务同时触碰，
+// 单字节/单字原子读写，用 volatile 保证跨核可见性（不做撕裂的多字段结构）。
+static volatile bool gTlsOwned = false;   // 已把 bit38/39 置 1（退出时要补发清零帧）
+static volatile uint32_t gSnoozeUntilMs = 0;
 
 static void handle3FD(const twai_message_t &f, uint32_t now) {
   if (f.data_length_code < 8) return;
@@ -207,7 +208,7 @@ static void handle3FD(const twai_message_t &f, uint32_t now) {
   const bool ap = apActiveNow(now);
 
   if (mux == 0) {
-    const bool want = cfg.inject && cfg.tlssc_bit38 && ap;
+    const bool want = gCanCfg.inject && gCanCfg.tlssc_bit38 && ap;
     uint8_t out[8];
     memcpy(out, f.data, 8);
     if (want) {
@@ -217,7 +218,7 @@ static void handle3FD(const twai_message_t &f, uint32_t now) {
       gTlsOwned = true;
       if (need && canSend(0x3FD, out, 8)) rt.c38++;
     } else if (gTlsOwned) {
-      if (cfg.inject) {
+      if (gCanCfg.inject) {
         fxSetBit(out, 38, false);
         fxSetBit(out, 39, false);
         if (canSend(0x3FD, out, 8)) rt.c38Clr++;
@@ -229,20 +230,20 @@ static void handle3FD(const twai_message_t &f, uint32_t now) {
   }
 
   if (mux == 1) {
-    if (!cfg.inject) return;
+    if (!gCanCfg.inject) return;
     uint8_t out[8];
     memcpy(out, f.data, 8);
     if (ap) {
-      if (cfg.r79) {
-        if (cfg.r79_bit18_clear) fxSetBit(out, 18, false);  // SmartSummonOnly = 0
+      if (gCanCfg.r79) {
+        if (gCanCfg.r79_bit18_clear) fxSetBit(out, 18, false);  // SmartSummonOnly = 0
         fxSetBit(out, 19, false);                           // UI_applyEceR79 = 0
         fxSetBit(out, 47, true);                            // UI_hardCoreSummon = 1
       }
-      if (cfg.dms_off) fxSetBit(out, 43, false);            // DMS enable = 0（仅 AP 激活时写）
-      if (cfg.vision_speed) fxSetBit(out, 49, false);       // 视觉限速响应（仅 AP 激活时写）
+      if (gCanCfg.dms_off) fxSetBit(out, 43, false);            // DMS enable = 0（仅 AP 激活时写）
+      if (gCanCfg.vision_speed) fxSetBit(out, 49, false);       // 视觉限速响应（仅 AP 激活时写）
     }
     // ULC Snooze：T2 用 NOA（0x399 state=5）门控，不是仅计时
-    if (cfg.ulc_snooze && apNoaNow(now) && (int32_t)(now - gSnoozeUntilMs) < 0) {
+    if (gCanCfg.ulc_snooze && apNoaNow(now) && (int32_t)(now - gSnoozeUntilMs) < 0) {
       fxSetBit(out, 36, true);
     }
     if (memcmp(out, f.data, 8) != 0) {
@@ -256,14 +257,14 @@ static void handle3FD(const twai_message_t &f, uint32_t now) {
 // ═════════════════════════════════════════════════════════════
 static void handle3F8(const twai_message_t &f, uint32_t now) {
   if (f.data_length_code < 8) return;
-  if (!cfg.inject) return;
+  if (!gCanCfg.inject) return;
   if (!apActiveNow(now)) return;
   uint8_t out[8];
   memcpy(out, f.data, 8);
   bool ch = false;
-  if (cfg.handsoff && !fxGetBit(out, 14)) { fxSetBit(out, 14, true); ch = true; }
-  if (cfg.ulc > 0) {
-    const uint8_t v = (uint8_t)(cfg.ulc - 1);            // 0 STD / 1 AGGR / 2 MAD MAX
+  if (gCanCfg.handsoff && !fxGetBit(out, 14)) { fxSetBit(out, 14, true); ch = true; }
+  if (gCanCfg.ulc > 0) {
+    const uint8_t v = (uint8_t)(gCanCfg.ulc - 1);            // 0 STD / 1 AGGR / 2 MAD MAX
     if (((out[6] >> 4) & 0x03u) != v) {
       out[6] = (uint8_t)((out[6] & ~0x30u) | ((v & 0x03u) << 4));
       ch = true;
@@ -299,40 +300,21 @@ static void handle399(const twai_message_t &f, uint32_t now) {
   if (activeNow && (!gTsl9PrevAp || gap)) gTsl9ApSinceMs = now;
   gTsl9PrevAp = activeNow;
 
-  if (!cfg.inject || !activeNow) return;
+  if (!gCanCfg.inject || !activeNow) return;
 
   uint8_t out[8];
   memcpy(out, f.data, 8);
-  bool hoMod = false, isaMod = false;
-
-  const uint8_t ho = (uint8_t)((out[5] >> 2) & 0x0Fu);
-  const bool inWindow = !cfg.tsl9_12s ||
-                        (uint32_t)(now - gTsl9ApSinceMs) < TSL9_WINDOW_MS;
-  const bool hoTarget = cfg.tsl9_v82 ? (ho == 4u)
-                                     : (ho >= 2u && ho <= 4u);
-  if (cfg.tsl9 && inWindow && hoTarget) {
-    out[5] = (uint8_t)((out[5] & ~0x3Cu) | (1u << 2));   // handsOn = 1
-    hoMod = true;
-  }
-
-  // ISA 与 handsOn 独立：AP 激活期间就抑制，不受 12 s 窗口 / handsOn 状态影响
-  if (cfg.isa && !(out[1] & 0x20u)) {
-    out[1] |= 0x20u;
-    isaMod = true;
-  }
-
-  if (hoMod || isaMod) {
-    const uint8_t cnt = (uint8_t)(((out[6] >> 4) + 1u) & 0x0Fu);
-    out[6] = (uint8_t)((out[6] & 0x0Fu) | (cnt << 4));
-    uint16_t sum = (uint16_t)0x03u + 0x99u;
-    for (uint8_t i = 0; i < 7u; i++) sum = (uint16_t)(sum + out[i]);
-    out[7] = (uint8_t)(sum & 0xFFu);
-
-    if (canSend(0x399, out, 8)) {
-      rt.c399++;
-      if (hoMod) { rt.c399Ho++; rt.dasHands = 1; }
-      if (isaMod) rt.c399Isa++;
-    }
+  const bool inWindow = !gCanCfg.tsl9_12s ||
+                        fwInWindow(now, gTsl9ApSinceMs, TSL9_WINDOW_MS);
+  // 变换集中在 fw_pure.h：handsOn / ISA 判定 + counter+1 + 加法和校验，
+  // host 单测与固件调用的是同一份规格，避免逻辑漂移。
+  const uint8_t mod = fwDasTransform(out, gCanCfg.tsl9, inWindow,
+                                     gCanCfg.tsl9_v82, gCanCfg.isa);
+  if (!mod) return;
+  if (canSend(0x399, out, 8)) {
+    rt.c399++;
+    if (mod & 1u) { rt.c399Ho++; rt.dasHands = 1; }
+    if (mod & 2u) rt.c399Isa++;
   }
 }
 
@@ -348,13 +330,13 @@ static void handle118(const twai_message_t &f) {
 // ═════════════════════════════════════════════════════════════
 // 分发
 // ═════════════════════════════════════════════════════════════
-static void canHandleFrame(const twai_message_t &f) {
-  const uint32_t now = millis();
+static void canHandleFrame(const twai_message_t &f, uint32_t rxMs) {
+  const uint32_t now = rxMs;          // 每帧 rx_ms：由 canTask 在出队时打上
   // 上电 1.5 s 内只收不处理：等收发器与总线电平稳定
   if ((uint32_t)(now - gBootMs) < CAN_BOOT_SETTLE_MS) return;
   // 过滤自己刚发出的帧（TWAI NORMAL 模式会自收；每个 TX 指纹只吞一次）
   if (echoSeen(f.identifier, f.data, f.data_length_code, now)) return;
-  rt.stockRxMs = now;                 // 真实外部帧 → 总线在线
+  rt.stockRxMs = now;                 // 真实外部帧 → 总线在线 / TX 门控输入
 
   switch (f.identifier) {
     case 0x331: rt.seen331++; handle331(f, now); break;
@@ -362,9 +344,30 @@ static void canHandleFrame(const twai_message_t &f) {
     case 0x3F8: rt.seen3f8++; handle3F8(f, now); break;
     case 0x399: rt.seen399++; handle399(f, now); break;
     case 0x118: rt.seen118++; handle118(f); break;
+    // 1.0.3：OTA 安装状态（0x318 byte6 bits0-1）→ 安装期间与冷却期全线停发
+    case 0x318: {
+      rt.seen318++;
+      if (f.data_length_code >= 7) {
+        const uint8_t st = fwOtaInstallState(f.data[6]);
+        if (st) { gOtaInstalling = true; gOtaMs = now; }
+        else gOtaInstalling = false;
+        rt.otaInstalling = gOtaInstalling;
+      }
+      break;
+    }
+    // 1.0.3：自动泊车（0x39B byte3 bits0-2）→ 泊车期间与冷却期全线停发
+    case 0x39B: {
+      rt.seen39b++;
+      if (f.data_length_code >= 4) {
+        const uint8_t st = fwAutoparkState(f.data[3]);
+        if (st) { gAutoparkActive = true; gAutoparkMs = now; }
+        else gAutoparkActive = false;
+        rt.autoparkActive = gAutoparkActive;
+      }
+      break;
+    }
     // 能力侦听：本路不处理的帧也统计“是否出现”，供网页判断此 tap 可用性
     case 0x370: rt.seen370++; break;
-    case 0x39B: rt.seen39b++; break;
     case 0x257: rt.seen257++; break;
     case 0x129: rt.seen129++; break;
     default: break;
@@ -385,6 +388,7 @@ static void serviceFailFlag(uint32_t now) {
 static bool serviceSnooze(uint32_t now) {
   if (cfg.ulc_snooze && (int32_t)(now - gSnoozeUntilMs) >= 0 && gSnoozeUntilMs != 0) {
     cfg.ulc_snooze = false;
+    cfgSync();
     gSnoozeUntilMs = 0;
     settingsMarkDirty();
     logEvent(0, "ULC Snooze 到时自动结束");

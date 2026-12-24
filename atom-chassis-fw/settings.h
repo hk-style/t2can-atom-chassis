@@ -1,6 +1,6 @@
 // ─────────────────────────────────────────────────────────────
 // settings.h — 配置结构、NVS 持久化、运行期状态、事件日志
-// 仅 loop 任务写 NVS（CAN 任务只读 cfg 并置 dirty 标志）
+// 仅 loop 任务写 cfg / NVS；CAN 任务只读 cfg 的快照 gCanCfg
 // ─────────────────────────────────────────────────────────────
 #pragma once
 #include <Arduino.h>
@@ -45,22 +45,30 @@ struct Runtime {
   volatile uint32_t c399 = 0, c399Rx = 0, c399Ho = 0, c399Isa = 0;
   volatile uint32_t c3f8 = 0, c3fd1 = 0;
   volatile uint32_t txRetry = 0, txRetryFail = 0, echoFiltered = 0;
-  volatile uint32_t stockRxMs = 0;    // 最近一次“非自发”帧时间（总线在线判定）
+  volatile uint32_t stockRxMs = 0;    // 最近一次"非自发"帧时间（总线在线判定）
   // 能力侦听：各 ID 累计收到的非自发帧数（只增计数，不参与逻辑）
   volatile uint32_t seen331 = 0, seen399 = 0, seen3fd = 0, seen3f8 = 0, seen118 = 0;
-  volatile uint32_t seen370 = 0, seen39b = 0, seen257 = 0, seen129 = 0;
+  volatile uint32_t seen370 = 0, seen39b = 0, seen257 = 0, seen129 = 0, seen318 = 0;
   volatile uint32_t nrWrites = 0;     // 0x331 缓存落盘次数（每上电最多 1 次）
   volatile uint32_t lastRxMs = 0;
   volatile uint32_t nrSent = 0;
   volatile uint32_t burstAtMs = 0;   // 最近一次手动/自动开窗时间
+  // 1.0.3：TX 门控拦截原因、链路健康
+  volatile uint32_t txBlockDriver = 0, txBlockBus = 0, txBlockFresh = 0;
+  volatile uint32_t txBlockOta = 0, txBlockAuto = 0;
+  volatile uint32_t rxQueueHigh = 0, installFail = 0, deadmanTrips = 0;
+  volatile bool otaInstalling = false, autoparkActive = false;
 };
 
-extern Settings cfg;
+extern Settings cfg;        // 仅 loop 任务写
+extern Settings gCanCfg;    // 1.0.3：CAN 任务专用快照，只在 cfgSync() 内被写
 extern Runtime rt;
+extern portMUX_TYPE gCfgMux;
 extern uint32_t gBootMs;
 extern bool gWifiOn;
 extern bool gPersistDirty;
 extern uint32_t gPersistDueMs;
+extern char gApPass[AP_PASS_MAX + 1];
 
 // ── 事件日志（最多 8 条，环形） ──
 #define LOG_CAP 8
@@ -70,7 +78,7 @@ extern uint8_t gLogHead;
 extern uint8_t gLogCount;
 
 void logEvent(uint8_t sev, const char *fmt, ...);
-void logFlush();   // 只在 loop 任务里调用：把日志真正写到串口，避免 CAN 任务被 115200 串口阻塞
+void logFlush();   // 只在 loop 任务里调用：每轮最多 LOG_FLUSH_MAX 条，避免 115200 阻塞
 
 // ── NVS ──
 void settingsLoad();
@@ -79,3 +87,6 @@ void settingsApplyDefaults();
 void settingsFactoryReset();
 void settingsMarkDirty();
 void settingsService(uint32_t now);
+void cfgSync();          // 在 gCfgMux 下把 cfg 原子拷贝到 gCanCfg
+void apPassLoad();       // 读 NVS apkey；首次上电随机生成并落盘
+bool apPassSet(const char *pass);

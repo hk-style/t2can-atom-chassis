@@ -14,6 +14,14 @@
 
 static WebServer gServer(80);
 static bool gServerStarted = false;
+static String gCsrf;   // 1.0.3：每次开 AP 重新生成，写操作必须回带
+
+static void csrfMake() {
+  char buf[17];
+  snprintf(buf, sizeof(buf), "%08lX%08lX",
+           (unsigned long)esp_random(), (unsigned long)esp_random());
+  gCsrf = buf;
+}
 
 // ── JSON 转义 ──
 static String jsonEsc(const char *s) {
@@ -96,16 +104,35 @@ static String stateJson() {
   s += "\"seen257\":"; s += String((unsigned long)rt.seen257); s += ',';
   s += "\"seen129\":"; s += String((unsigned long)rt.seen129); s += ',';
   s += "\"gear\":\""; s += (char)rt.gear; s += "\",";
-  s += "\"das\":"; s += String((unsigned long)rt.apState);
+  s += "\"das\":"; s += String((unsigned long)rt.apState); s += ',';
+  // 1.0.3：安全层状态
+  s += "\"armed\":"; s += (gTwaiNormal ? "true" : "false"); s += ',';
+  s += "\"csrf\":\""; s += gCsrf; s += "\",";
+  s += "\"ap_pass\":\""; s += gApPass; s += "\",";
+  s += "\"ota_installing\":"; s += (rt.otaInstalling ? "true" : "false"); s += ',';
+  s += "\"autopark_active\":"; s += (rt.autoparkActive ? "true" : "false"); s += ',';
+  s += "\"tx_block_driver\":"; s += String((unsigned long)rt.txBlockDriver); s += ',';
+  s += "\"tx_block_bus\":"; s += String((unsigned long)rt.txBlockBus); s += ',';
+  s += "\"tx_block_fresh\":"; s += String((unsigned long)rt.txBlockFresh); s += ',';
+  s += "\"tx_block_ota\":"; s += String((unsigned long)rt.txBlockOta); s += ',';
+  s += "\"tx_block_auto\":"; s += String((unsigned long)rt.txBlockAuto); s += ',';
+  s += "\"rx_queue_high\":"; s += String((unsigned long)rt.rxQueueHigh); s += ',';
+  s += "\"install_fail\":"; s += String((unsigned long)rt.installFail); s += ',';
+  s += "\"deadman_trips\":"; s += String((unsigned long)rt.deadmanTrips); s += ',';
+  s += "\"seen318\":"; s += String((unsigned long)rt.seen318);
 
-  // 事件日志（最新在前）
-  s += ",\"logs\":[";
+  // 事件日志（最新在前）：临界区内只做一次 memcpy，String 拼接一律放到锁外
+  EventLog snap[LOG_CAP];
+  uint8_t cnt = 0, head = 0;
   portENTER_CRITICAL(&gLogMux);
-  uint8_t cnt = gLogCount;
-  uint8_t head = gLogHead;
+  cnt = gLogCount;
+  head = gLogHead;
+  memcpy(snap, gLogs, sizeof(snap));
+  portEXIT_CRITICAL(&gLogMux);
+  s += ",\"logs\":[";
   for (uint8_t i = 0; i < cnt; i++) {
     const uint8_t idx = (uint8_t)((head + LOG_CAP - 1 - i) % LOG_CAP);
-    const EventLog &e = gLogs[idx];
+    const EventLog &e = snap[idx];
     const uint32_t sec = e.ms / 1000u;
     snprintf(num, sizeof(num), "{\"t\":\"%02lu:%02lu\",\"m\":\"", (unsigned long)(sec / 60u), (unsigned long)(sec % 60u));
     if (i) s += ',';
@@ -115,7 +142,6 @@ static String stateJson() {
     s += (e.sev == 2 ? "bad" : e.sev == 1 ? "warn" : "");
     s += "\"}";
   }
-  portEXIT_CRITICAL(&gLogMux);
   s += "]}";
   return s;
 }
@@ -126,6 +152,7 @@ static bool applySetting(const String &k, const String &v) {
 
   if (k == "inject") {
     if (cfg.inject != b) {
+      gAutoArmPending = false;   // 网页显式操作即取消上电自动武装意图
       cfg.inject = b;
       gWantNormal = b;
       if (!b) { gTlsOwned = false; rt.owned = false; }
@@ -177,20 +204,35 @@ static bool applySetting(const String &k, const String &v) {
     cfg.ulc_snooze = b;
     if (b) { snoozeArm(millis()); logEvent(1, "ULC Snooze ON（%lu s，需 AP state=5）", (unsigned long)(ULC_SNOOZE_MS / 1000)); }
     else { gSnoozeUntilMs = 0; logEvent(0, "ULC Snooze OFF"); }
+  } else if (k == "ap_pass") {
+    if (!apPassSet(v.c_str())) return false;
+    logEvent(1, "AP 密码已更新（下次开 AP 生效）");
   } else {
     return false;
   }
+  cfgSync();            // loop 改完配置立即同步到 CAN 任务快照
   settingsMarkDirty();
   return true;
 }
 
-// ── 同源校验：POST 带 Origin 时必须来自本 AP 地址，挡住跨站表单/脚本 ──
+// ── 1.0.3：Origin 必须有且匹配；CSRF token 必须回带 ──
+// 1.0.2 允许"无 Origin"（跨站 GET 表单可绕过），且 /api/set 注册了 GET，故整体收紧。
 static bool originOk() {
-  if (!gServer.hasHeader("Origin")) return true;   // 非浏览器 / 同源 GET 表单未带 Origin
+  if (!gServer.hasHeader("Origin")) return false;
   const String o = gServer.header("Origin");
   if (o == "http://192.168.4.1") return true;
   if (gServer.hasHeader("Host") && o == "http://" + gServer.header("Host")) return true;
   return false;
+}
+
+static bool csrfOk() {
+  return gCsrf.length() > 0 && gServer.hasArg("t") && gServer.arg("t") == gCsrf;
+}
+
+static bool writeAllowed() {
+  if (!originOk()) { gServer.send(403, "application/json", "{\"ok\":false,\"why\":\"origin\"}"); return false; }
+  if (!csrfOk())   { gServer.send(403, "application/json", "{\"ok\":false,\"why\":\"csrf\"}"); return false; }
+  return true;
 }
 
 // ── HTTP 处理 ──
@@ -206,10 +248,7 @@ static void handleState() {
 }
 
 static void handleSet() {
-  if (!originOk()) {
-    gServer.send(403, "application/json", "{\"ok\":false,\"why\":\"origin\"}");
-    return;
-  }
+  if (!writeAllowed()) return;
   if (!gServer.hasArg("k") || !gServer.hasArg("v")) {
     gServer.send(400, "application/json", "{\"ok\":false}");
     return;
@@ -219,10 +258,7 @@ static void handleSet() {
 }
 
 static void handleAction() {
-  if (!originOk()) {
-    gServer.send(403, "application/json", "{\"ok\":false,\"why\":\"origin\"}");
-    return;
-  }
+  if (!writeAllowed()) return;
   const String a = gServer.arg("do");
   if (a == "burst") {
     if (!cfg.tlssc_restore || !cfg.inject) {
@@ -232,14 +268,18 @@ static void handleAction() {
     nrArmWindow(millis(), 0);
     logEvent(1, "手动补发：60 s @10Hz");
     gServer.send(200, "application/json", "{\"ok\":true}");
-  } else if (a == "reboot") {
-    logEvent(1, "软重启（NVS 保留）");
-    gServer.send(200, "application/json", "{\"ok\":true}");
-    delay(200);
-    ESP.restart();
-  } else if (a == "factory") {
-    settingsFactoryReset();
-    logEvent(2, "恢复默认设置：NVS 已清空，即将重启");
+  } else if (a == "reboot" || a == "factory") {
+    // 1.0.3：破坏性动作需要第二次回带 token（前端已做两步确认，服务端不信任前端）
+    if (!gServer.hasArg("confirm") || gServer.arg("confirm") != gCsrf) {
+      gServer.send(403, "application/json", "{\"ok\":false,\"why\":\"confirm\"}");
+      return;
+    }
+    if (a == "factory") {
+      settingsFactoryReset();
+      logEvent(2, "恢复默认设置：NVS 已清空，即将重启");
+    } else {
+      logEvent(1, "软重启（NVS 保留）");
+    }
     gServer.send(200, "application/json", "{\"ok\":true}");
     delay(200);
     ESP.restart();
@@ -250,10 +290,10 @@ static void handleAction() {
 
 static void webBegin() {
   if (gServerStarted) return;
+  csrfMake();
   gServer.on("/", HTTP_GET, handleRoot);
   gServer.on("/api/state", HTTP_GET, handleState);
   gServer.on("/api/set", HTTP_POST, handleSet);
-  gServer.on("/api/set", HTTP_GET, handleSet);
   gServer.on("/api/action", HTTP_POST, handleAction);
   gServer.onNotFound([]() { gServer.send(404, "text/plain", "not found"); });
   gServer.begin();

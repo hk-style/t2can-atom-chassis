@@ -9,8 +9,10 @@
   }
 
   function post(path, params){
-    const body = Object.keys(params).map(function(k){
-      return encodeURIComponent(k) + "=" + encodeURIComponent(params[k]);
+    const p = Object.assign({}, params);
+    if(S.csrf) p.t = S.csrf;          // 1.0.3：所有写操作自动回带 CSRF token
+    const body = Object.keys(p).map(function(k){
+      return encodeURIComponent(k) + "=" + encodeURIComponent(p[k]);
     }).join("&");
     return fetch(path, {
       method: "POST",
@@ -62,11 +64,18 @@
   }
   armConfirm($("btnReboot"), "重启", function(){
     $("opsNote").textContent = "设备软重启中… 约 3 秒后自动恢复，页面会短暂断开。";
-    post("/api/action", {do:"reboot"});
+    post("/api/action", {do:"reboot", confirm:S.csrf});
   });
   armConfirm($("btnFactory"), "重置", function(){
-    $("opsNote").textContent = "NVS 已清空，设备重启中… 之后回到出厂值（WiFi 关、注入开、其余关）。";
-    post("/api/action", {do:"factory"});
+    $("opsNote").textContent = "NVS 已清空，设备重启中… 之后回到出厂值（WiFi 关、注入关/LISTEN_ONLY、其余关）。";
+    post("/api/action", {do:"factory", confirm:S.csrf});
+  });
+
+  /* ── 1.0.3：AP 密码修改 ── */
+  $("btnApPass").addEventListener("click", function(){
+    const v = $("apPassInput").value.trim();
+    if(v.length < 8 || v.length > 32){ $("apPassNote").textContent = "密码需 8–32 个字符"; return; }
+    setKey("ap_pass", v).then(function(){ $("apPassNote").textContent = "已保存，下次长按开 AP 生效"; });
   });
 
   const LED_TXT = {
@@ -137,9 +146,29 @@
     $("tGear").textContent = (S.gear && S.gear !== "?") ? S.gear : "—";
     $("tDas").textContent = S.das;
 
+    /* 1.0.3：安全门控 */
+    $("secArmed").className = "chip" + (S.armed ? " warn" : " good");
+    $("secArmed").innerHTML = "驱动 <b>" + (S.armed ? "NORMAL" : "LISTEN_ONLY") + "</b>";
+    $("secOta").className = "chip" + (S.ota_installing ? " warn" : "");
+    $("secOta").innerHTML = "OTA <b>" + (S.ota_installing ? "安装中" : "空闲") + "</b>";
+    $("secAp").className = "chip" + (S.autopark_active ? " warn" : "");
+    $("secAp").innerHTML = "自动泊车 <b>" + (S.autopark_active ? "激活" : "空闲") + "</b>";
+    const bd = S.tx_block_driver || 0, bb = S.tx_block_bus || 0, bf = S.tx_block_fresh || 0,
+          bo = S.tx_block_ota || 0, ba = S.tx_block_auto || 0;
+    const blocks = bd + bb + bf + bo + ba;
+    $("secBlocks").className = "chip" + (blocks > 0 ? " warn" : "");
+    $("secBlocks").innerHTML = "拦截 <b>" + blocks + "</b>";
+    $("secBlocks").title = "driver=" + bd + " bus=" + bb + " fresh=" + bf + " ota=" + bo + " autopark=" + ba;
+    $("secQueue").innerHTML = "RX 积压 <b>" + (S.rx_queue_high || 0) + "</b>";
+    $("secFail").innerHTML = "安装失败 <b>" + (S.install_fail || 0) + "</b>";
+    $("secDead").className = "chip" + ((S.deadman_trips || 0) > 0 ? " warn" : "");
+    $("secDead").innerHTML = "deadman <b>" + (S.deadman_trips || 0) + "</b>";
+    $("apPassTxt").textContent = S.ap_pass || "—";
+
     [["cap331","seen331","0x331"],["cap399","seen399","0x399"],["cap3fd","seen3fd","0x3FD"],
-     ["cap3f8","seen3f8","0x3F8"],["cap118","seen118","0x118"],["cap370","seen370","0x370"],
-     ["cap39b","seen39b","0x39B"],["cap257","seen257","0x257"],["cap129","seen129","0x129"]
+     ["cap3f8","seen3f8","0x3F8"],["cap118","seen118","0x118"],["cap318","seen318","0x318"],
+     ["cap370","seen370","0x370"],["cap39b","seen39b","0x39B"],["cap257","seen257","0x257"],
+     ["cap129","seen129","0x129"]
     ].forEach(function(cap){
       const el = $(cap[0]); const n = S[cap[1]] || 0;
       el.className = "chip" + (n > 0 ? " good" : "");
