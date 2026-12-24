@@ -150,7 +150,7 @@ footer b{color:var(--tx2);font-weight:600}
       <span class="dot" id="dot"></span>
       <div>
         <div class="t1">ATOM · Chassis CAN</div>
-        <div class="t2" id="subline">X179 13/14 · 500 kbps · fw 1.0.1-chassis</div>
+        <div class="t2" id="subline">X179 13/14 · 500 kbps · fw 1.0.2-chassis</div>
       </div>
     </div>
     <span class="pill" id="pillMode">LISTEN ONLY</span>
@@ -178,7 +178,7 @@ footer b{color:var(--tx2);font-weight:600}
       <div class="kinfo"><b>侧面键</b><span>硬件 RESET · 接 EN，只能复位，软件读不到</span></div>
       <span class="tag">不可编程</span>
     </div>
-    <p class="note" id="wifiNote"><b>上电恢复</b>：注入开关及各项功能开关存在 NVS，上电原样恢复，除非手动改动。WiFi 不保存、上电恒关；G39 长按 1.5 s 打开，AP 名称 <b>ATOM-CHASSIS</b>，密码 <b>chassis123</b>，浏览器访问 <b>192.168.4.1</b>；再长按关闭，页面会断开。</p>
+    <p class="note" id="wifiNote"><b>上电恢复</b>：各项开关存在 NVS，上电原样恢复；<b>出厂/恢复默认后注入默认关（LISTEN_ONLY）</b>，需短按 G39 或网页显式开启。WiFi 不保存、上电恒关；G39 长按 1.5 s 打开，AP 名称 <b>ATOM-CHASSIS</b>，密码 <b>chassis123</b>，浏览器访问 <b>192.168.4.1</b>；再长按关闭，页面会断开。</p>
   </section>
 
   <!-- ── RGB 指示灯 ── -->
@@ -311,7 +311,7 @@ footer b{color:var(--tx2);font-weight:600}
     <div class="row">
       <div class="rl">
         <div class="rn">Hands-Off <span class="tag">实验</span></div>
-        <div class="rd">AP 激活时置 0x3F8 bit14；与 DMS 单独关闭二选一，别同时开。</div>
+        <div class="rd">AP 激活时置 0x3F8 bit14；<b>Chassis 副本上未经实车确认，默认关</b>；与 DMS 单独关闭二选一。</div>
       </div>
       <label class="sw"><input type="checkbox" data-key="handsoff"><i></i></label>
     </div>
@@ -340,6 +340,23 @@ footer b{color:var(--tx2);font-weight:600}
       </div>
       <label class="sw"><input type="checkbox" data-key="ulc_snooze"><i></i></label>
     </div>
+  </section>
+
+  <!-- ── 能力侦听 ── -->
+  <section class="card" id="cardCap">
+    <div class="card-h"><h2>总线能力侦听</h2><span class="hint">被动计数 · 缺帧即 fail-closed</span></div>
+    <div class="chips">
+      <span class="chip" id="cap331">0x331 <b>0</b></span>
+      <span class="chip" id="cap399">0x399 <b>0</b></span>
+      <span class="chip" id="cap3fd">0x3FD <b>0</b></span>
+      <span class="chip" id="cap3f8">0x3F8 <b>0</b></span>
+      <span class="chip" id="cap118">0x118 <b>0</b></span>
+      <span class="chip" id="cap370">0x370 <b>0</b></span>
+      <span class="chip" id="cap39b">0x39B <b>0</b></span>
+      <span class="chip" id="cap257">0x257 <b>0</b></span>
+      <span class="chip" id="cap129">0x129 <b>0</b></span>
+    </div>
+    <p class="note">绿色 = 本次上电已收到过该帧。0x370 / 0x39B / 0x257 / 0x129 只侦听不处理（T2 中属 Party/Body，本路通常为 0）；功能只在对应原帧出现时才动作，缺帧自动不生效。</p>
   </section>
 
   <!-- ── 遥测 ── -->

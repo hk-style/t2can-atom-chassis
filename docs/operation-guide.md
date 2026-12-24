@@ -1,4 +1,4 @@
-# 基本操作指南（1.0.1-chassis）
+# 基本操作指南（1.0.2-chassis）
 
 面向：一块 **ATOM Lite + Atomic CAN Base**，接在 **老款 Model 3/Y 的 X179 13/14（Chassis CAN）**。
 顺序：烧录 → 台架听帧 → 上车 → 按键/灯/网页 → 排错。本版相比 1.0.0：删除 0x370 扭矩 Nag 与 0x257/0x129 遥测，修正 0x399 TSL9/ISA（计数+校验+12 s 窗口），补 AP/NOA 门控、总线在线判定、发送重试与 NVS 限写。细节见 `docs/firmware-notes.md`。
@@ -9,18 +9,18 @@
 
 | 文件 | 烧录地址 | 说明 |
 |---|---|---|
-| `firmware/atom-chassis-fw-1.0.1-merged.bin` | **0x0** | 含 bootloader + 分区表 + 应用，整片覆盖，推荐 |
-| `firmware/atom-chassis-fw-1.0.1.bin` | 0x10000 | 只替换应用 |
+| `firmware/atom-chassis-fw-1.0.2-merged.bin` | **0x0** | 含 bootloader + 分区表 + 应用，整片覆盖，推荐 |
+| `firmware/atom-chassis-fw-1.0.2.bin` | 0x10000 | 只替换应用 |
 
 ```bash
 # 方式 A：esptool（推荐）
-esptool --chip esp32 --port COM3 --baud 1500000 write_flash -z 0x0 atom-chassis-fw-1.0.1-merged.bin
+esptool --chip esp32 --port COM3 --baud 1500000 write_flash -z 0x0 atom-chassis-fw-1.0.2-merged.bin
 
 # 方式 B：arduino-cli（用 build/ 目录里已有产物）
 arduino-cli upload -p COM3 --fqbn esp32:esp32:m5stack-atom --input-dir build atom-chassis-fw
 ```
 
-- 串口监视 **115200**，启动应打印 `boot 1.0.1-chassis · Chassis 500k · inject=1`。
+- 串口监视 **115200**，启动应打印 `boot 1.0.2-chassis · Chassis 500k · inject=0`（日志在 loop 输出，不阻塞 CAN）。
 - 烧录用 USB 桥自动复位，**不需要按键**；连不上就拔插 USB 或把 `--baud` 降到 460800。
 - 从 1.0.0 升级：直接烧 `-merged.bin` 到 0x0 即可；旧 NVS 里的 `nag` 等键不再读取，开关会按原值保留（`tsl9w` 默认开、`tsl9v` 默认关）。
 - **正面键 G39 仅输入，侧面键是 EN 硬件复位**（不可编程）。
@@ -30,7 +30,7 @@ arduino-cli upload -p COM3 --fqbn esp32:esp32:m5stack-atom --input-dir build ato
 ## 2. 上电默认状态
 
 - **WiFi 恒关**（不保存，上电需要长按 G39 才开）。
-- **CAN 注入默认开**（NVS 出厂 `inject=true`，之后按上次保存恢复）。
+- **CAN 注入默认关（LISTEN_ONLY）**：出厂/恢复默认后需短按 G39 或网页显式开启；已有 NVS 保存过 `inject=true` 的设备按上次配置恢复。
 - 其余功能默认关；`TSL9 仅前 12 s 窗口` 默认开（`tsl9w=true`），`V8.2 序列` 默认关。
 - 上电前 1.5 s 不处理帧；3 s 内不响应按键；红灯常亮为待机正常态。
 
@@ -64,13 +64,14 @@ arduino-cli upload -p COM3 --fqbn esp32:esp32:m5stack-atom --input-dir build ato
 
 | 卡片 | 内容 | 前提 / 门控 |
 |---|---|---|
-| 物理按键 | 状态同步；WiFi 只能按键 | — |
+| 物理按键 | 状态同步；WiFi 只能按键；注入需手动开（默认 LISTEN_ONLY） | — |
 | RGB 指示灯 | 当前灯色 | — |
 | **TLSSC Restore** | `0x331` 改写、no-reboot、立即补发一轮 | 注入 ON；**不依赖 0x399** |
 | **TLSSC 开关位** | `0x3FD mux0 bit38+39`，显示 OWNED/STOCK、注入/清零计数 | 注入 ON + **AP 激活** |
 | **召唤 / EU R79** | R79、清 bit18、视觉限速、DMS 关闭 | 注入 ON + **AP 激活** |
 | **脱手与提示** | TSL9 免握、仅前 12 s 窗口、V8.2 序列、ISA、Hands-Off；显示 0x399 收帧/TSL9 改写/ISA 改写/DAS 手扶态 | 注入 ON + **AP 激活**；TSL9 默认仅 AP 起始 12 s 内；ISA 不受窗口限制 |
 | **ULC 盲区强度** | STOCK/STD/AGGR/MAD MAX（AP 门控）；Snooze 30 s（**NOA state=5** 门控） | 注入 ON |
+| **总线能力侦听** | 0x331/0x399/0x3FD/0x3F8/0x118/0x370/0x39B/0x257/0x129 计数；绿色=本次上电见过；缺帧功能自动不动作 | 只读 |
 | 遥测 | 档位（0x118）、DAS 状态（0x399 state） | 只读 |
 | 事件日志 / 设备操作 | 最近 8 条；软重启（保留 NVS）、恢复默认（清 NVS，两步确认） | — |
 
@@ -82,7 +83,7 @@ arduino-cli upload -p COM3 --fqbn esp32:esp32:m5stack-atom --input-dir build ato
 
 器材：ATOM Lite + Atomic CAN Base、USB-C、电脑看串口、USB-CAN 分析仪或第二块板子。
 
-1. **空载听帧**：短按 G39 进 `LISTEN ONLY`，USB 供电；串口看 boot 日志，网页确认 `rx` 为 0 时**补发不会盲发**（`tx` 保持 0、错误计数不涨）。
+1. **空载听帧**：上电默认就是 `LISTEN ONLY`（或短按 G39），USB 供电；确认 `tx` 为 0、错误计数不涨（3 s 无外部帧 + 不处于 NORMAL 双重保护）；网页「总线能力侦听」此时全灰。
 2. **0x331 TLSSC**：对端 100 ms 发 `0x331`，数据 `03 00 00 00 00 00 00 00`；打开 TLSSC Restore，抓包应紧跟着 `1B 00 …`，网页改写计数 +1、灯转绿。
 3. **0x399 TSL9 + ISA（重点）**：对端 100 ms 发 `0x399`，`data[0]=0x04`（AP 激活）、`data[5]=0x10`（handsOn=4）、`data[6]=0x10`、`data[7]=0`，其余 0。打开 TSL9 后抓包：
    - `byte5` 低 6 位应变成 `0x04`（handsOn=1）；

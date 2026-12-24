@@ -15,6 +15,11 @@ EventLog gLogs[LOG_CAP];
 uint8_t gLogHead = 0;
 uint8_t gLogCount = 0;
 
+// 串口日志缓冲：logEvent 可能从 CAN 任务调用，这里只入队；由 loop 的 logFlush() 输出
+struct SerialLogItem { uint32_t ms; uint8_t sev; char msg[64]; };
+static SerialLogItem gSerQ[12];
+static uint8_t gSerHead = 0, gSerTail = 0, gSerCount = 0;
+
 portMUX_TYPE gLogMux = portMUX_INITIALIZER_UNLOCKED;
 
 void logEvent(uint8_t sev, const char *fmt, ...) {
@@ -24,26 +29,48 @@ void logEvent(uint8_t sev, const char *fmt, ...) {
   vsnprintf(buf, sizeof(buf), fmt, ap);
   va_end(ap);
 
-  // 串口输出（调试用，不抢 CAN）
-  if (Serial) {
-    Serial.printf("[%7lu][%s] %s\n", (unsigned long)(millis() - gBootMs),
-                  sev == 2 ? "ERR " : sev == 1 ? "WARN" : "INFO", buf);
-  }
-
+  const uint32_t now = millis();
   portENTER_CRITICAL(&gLogMux);
   EventLog &e = gLogs[gLogHead];
-  e.ms = millis();
+  e.ms = now;
   e.sev = sev;
   strncpy(e.msg, buf, sizeof(e.msg) - 1);
   e.msg[sizeof(e.msg) - 1] = '\0';
   gLogHead = (uint8_t)((gLogHead + 1) % LOG_CAP);
   if (gLogCount < LOG_CAP) gLogCount++;
+  if (gSerCount < 12) {
+    SerialLogItem &it = gSerQ[gSerHead];
+    it.ms = now; it.sev = sev;
+    strncpy(it.msg, buf, sizeof(it.msg) - 1);
+    it.msg[sizeof(it.msg) - 1] = '\0';
+    gSerHead = (uint8_t)((gSerHead + 1) % 12);
+    gSerCount++;
+  }
   portEXIT_CRITICAL(&gLogMux);
+}
+
+void logFlush() {
+  if (!Serial) return;
+  for (;;) {
+    SerialLogItem it;
+    bool have = false;
+    portENTER_CRITICAL(&gLogMux);
+    if (gSerCount > 0) {
+      it = gSerQ[gSerTail];
+      gSerTail = (uint8_t)((gSerTail + 1) % 12);
+      gSerCount--;
+      have = true;
+    }
+    portEXIT_CRITICAL(&gLogMux);
+    if (!have) break;
+    Serial.printf("[%7lu][%s] %s\n", (unsigned long)(it.ms - gBootMs),
+                  it.sev == 2 ? "ERR " : it.sev == 1 ? "WARN" : "INFO", it.msg);
+  }
 }
 
 // ── NVS key 表（<= 15 字符） ──
 static void settingsLoadRaw(Preferences &p) {
-  cfg.inject          = p.getBool("inject",  true);
+  cfg.inject          = p.getBool("inject",  false);
   cfg.tlssc_restore   = p.getBool("t331",    false);
   cfg.no_reboot       = p.getBool("noreb",   false);
   cfg.tlssc_bit38     = p.getBool("b38",     false);

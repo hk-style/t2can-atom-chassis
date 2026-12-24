@@ -166,7 +166,7 @@ void setup() {
   if (cfg.ulc_snooze) snoozeArm(gBootMs);
 
   logEvent(0, "boot %s · Chassis 500k · inject=%d", FW_VERSION, cfg.inject ? 1 : 0);
-  logEvent(0, "上电 WiFi 关闭；G39 短按切注入 / 长按 1.5s 开 WiFi");
+  logEvent(0, "上电 WiFi 关闭；默认 LISTEN_ONLY：G39 短按激活注入 / 长按 1.5s 开 WiFi");
 }
 
 void loop() {
@@ -174,6 +174,7 @@ void loop() {
 
   serviceButton(now);
   webLoop();
+  logFlush();            // 串口输出从 CAN 任务挪到 loop，避免 115200 阻塞收帧
   settingsService(now);
   nrPersistIfDirty();
   serviceSnooze(now);

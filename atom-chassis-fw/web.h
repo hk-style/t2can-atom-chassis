@@ -83,8 +83,18 @@ static String stateJson() {
   s += "\"das_hands\":"; s += String((unsigned)rt.dasHands); s += ',';
 
   s += "\"tx_retry\":"; s += String((unsigned long)rt.txRetry); s += ',';
+  s += "\"tx_retry_fail\":"; s += String((unsigned long)rt.txRetryFail); s += ',';
   s += "\"echo_filtered\":"; s += String((unsigned long)rt.echoFiltered); s += ',';
   s += "\"nr_writes\":"; s += String((unsigned long)rt.nrWrites); s += ',';
+  s += "\"seen331\":"; s += String((unsigned long)rt.seen331); s += ',';
+  s += "\"seen399\":"; s += String((unsigned long)rt.seen399); s += ',';
+  s += "\"seen3fd\":"; s += String((unsigned long)rt.seen3fd); s += ',';
+  s += "\"seen3f8\":"; s += String((unsigned long)rt.seen3f8); s += ',';
+  s += "\"seen118\":"; s += String((unsigned long)rt.seen118); s += ',';
+  s += "\"seen370\":"; s += String((unsigned long)rt.seen370); s += ',';
+  s += "\"seen39b\":"; s += String((unsigned long)rt.seen39b); s += ',';
+  s += "\"seen257\":"; s += String((unsigned long)rt.seen257); s += ',';
+  s += "\"seen129\":"; s += String((unsigned long)rt.seen129); s += ',';
   s += "\"gear\":\""; s += (char)rt.gear; s += "\",";
   s += "\"das\":"; s += String((unsigned long)rt.apState);
 
@@ -174,6 +184,15 @@ static bool applySetting(const String &k, const String &v) {
   return true;
 }
 
+// ── 同源校验：POST 带 Origin 时必须来自本 AP 地址，挡住跨站表单/脚本 ──
+static bool originOk() {
+  if (!gServer.hasHeader("Origin")) return true;   // 非浏览器 / 同源 GET 表单未带 Origin
+  const String o = gServer.header("Origin");
+  if (o == "http://192.168.4.1") return true;
+  if (gServer.hasHeader("Host") && o == "http://" + gServer.header("Host")) return true;
+  return false;
+}
+
 // ── HTTP 处理 ──
 static void handleRoot() {
   gServer.sendHeader("Content-Encoding", "gzip");
@@ -187,6 +206,10 @@ static void handleState() {
 }
 
 static void handleSet() {
+  if (!originOk()) {
+    gServer.send(403, "application/json", "{\"ok\":false,\"why\":\"origin\"}");
+    return;
+  }
   if (!gServer.hasArg("k") || !gServer.hasArg("v")) {
     gServer.send(400, "application/json", "{\"ok\":false}");
     return;
@@ -196,6 +219,10 @@ static void handleSet() {
 }
 
 static void handleAction() {
+  if (!originOk()) {
+    gServer.send(403, "application/json", "{\"ok\":false,\"why\":\"origin\"}");
+    return;
+  }
   const String a = gServer.arg("do");
   if (a == "burst") {
     if (!cfg.tlssc_restore || !cfg.inject) {

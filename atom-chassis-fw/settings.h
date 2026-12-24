@@ -8,7 +8,7 @@
 #include "config.h"
 
 struct Settings {
-  bool inject           = true;   // 总注入（LISTEN ONLY / INJECT ARMED）
+  bool inject           = false;  // 总注入：默认 LISTEN_ONLY，需短按 G39 或网页显式激活
   bool tlssc_restore    = false;  // 0x331 低 6 位 → 0x1B
   bool no_reboot        = false;  // NVS 缓存 + 上电 60 s @10Hz 补发
   bool tlssc_bit38      = false;  // 0x3FD mux0 bit38 + bit39
@@ -44,8 +44,11 @@ struct Runtime {
   volatile bool owned = false;
   volatile uint32_t c399 = 0, c399Rx = 0, c399Ho = 0, c399Isa = 0;
   volatile uint32_t c3f8 = 0, c3fd1 = 0;
-  volatile uint32_t txRetry = 0, echoFiltered = 0;
+  volatile uint32_t txRetry = 0, txRetryFail = 0, echoFiltered = 0;
   volatile uint32_t stockRxMs = 0;    // 最近一次“非自发”帧时间（总线在线判定）
+  // 能力侦听：各 ID 累计收到的非自发帧数（只增计数，不参与逻辑）
+  volatile uint32_t seen331 = 0, seen399 = 0, seen3fd = 0, seen3f8 = 0, seen118 = 0;
+  volatile uint32_t seen370 = 0, seen39b = 0, seen257 = 0, seen129 = 0;
   volatile uint32_t nrWrites = 0;     // 0x331 缓存落盘次数（每上电最多 1 次）
   volatile uint32_t lastRxMs = 0;
   volatile uint32_t nrSent = 0;
@@ -67,6 +70,7 @@ extern uint8_t gLogHead;
 extern uint8_t gLogCount;
 
 void logEvent(uint8_t sev, const char *fmt, ...);
+void logFlush();   // 只在 loop 任务里调用：把日志真正写到串口，避免 CAN 任务被 115200 串口阻塞
 
 // ── NVS ──
 void settingsLoad();

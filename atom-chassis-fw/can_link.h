@@ -89,12 +89,17 @@ static bool canSend(uint32_t id, const uint8_t *data, uint8_t dlc) {
   for (uint8_t i = 0; i < dlc; i++) m.data[i] = data[i];
   if (xSemaphoreTake(gTxMutex, pdMS_TO_TICKS(5)) != pdTRUE) { rt.txFail++; return false; }
   const uint32_t epoch = gLinkEpoch;
-  esp_err_t e = twai_transmit(&m, pdMS_TO_TICKS(CAN_TX_RETRY_WAIT_MS));
-  if (e == ESP_ERR_TIMEOUT && gLinkEpoch == epoch && gTwaiReady && gTwaiNormal) {
-    // 队列堵住：清空待发队列，同代次内重试一次；跨代/离线直接放弃
-    twai_clear_transmit_queue();
-    rt.txRetry++;
-    e = twai_transmit(&m, pdMS_TO_TICKS(CAN_TX_RETRY_WAIT_MS));
+  static const uint8_t kWaitMs[CAN_TX_ATTEMPT_WAITS] = {5, 15, 30};   // 有界重试：5 / 15 / 30 ms
+  esp_err_t e = ESP_FAIL;
+  for (uint8_t a = 0; a < CAN_TX_ATTEMPT_WAITS; a++) {
+    if (!gTwaiReady || !gTwaiNormal || gLinkEpoch != epoch) break;   // 重装/恢复跨代 → 放弃
+    e = twai_transmit(&m, pdMS_TO_TICKS(kWaitMs[a]));
+    if (e == ESP_OK) break;
+    if (a + 1 < CAN_TX_ATTEMPT_WAITS) {
+      if (gLinkEpoch != epoch) break;
+      twai_clear_transmit_queue();   // 队列堵住：清空后下一档等待再试
+      rt.txRetry++;
+    }
   }
   xSemaphoreGive(gTxMutex);
   if (e == ESP_OK) {
@@ -102,6 +107,7 @@ static bool canSend(uint32_t id, const uint8_t *data, uint8_t dlc) {
     echoRemember(id, data, dlc, millis());
     return true;
   }
+  rt.txRetryFail++;
   rt.txFail++;
   return false;
 }

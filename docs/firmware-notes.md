@@ -1,4 +1,4 @@
-# 固件调整说明（1.0.1-chassis）
+# 固件调整说明（1.0.2-chassis）
 
 适用硬件：**M5Stack ATOM Lite（ESP32-PICO-D4）+ Atomic CAN Base（CA-IS3050G）**，只接一路 **Chassis CAN（X179 13/14，老款 Model 3/Y SOP6–SOP9）**，500 kbps。
 来源工程：`06066060606060/t2can-universal-unlock` v3.30.3（下称 T2）的 `can_runtime.h` / `vehicle_logic.h` / `can_core.h` / `*_pure.h`；`baicyber/t2can-no-reboot` 的补发思路；`hypery11/flipper-tesla-fsd` 仅作对照。
@@ -14,6 +14,25 @@
 | 3 | 扭矩 Nag 拓扑前提不对：T2 `vehicleProfileNagTorqueSupported()` 要求 CAN A=Party；`0x257`/`0x370` 属 Party | 属实。`vehicle_profile.h:151` 要求 `CanAIsParty`；`0x257` 注释为 Party CAN；标准 3/Y Body+Chassis 的免握走 Chassis `0x399` 的 TSL9 | **删除扭矩 Nag（0x370）与 Party 遥测（0x257/0x129）**；免握统一走本路 `0x399` TSL9；只保留 Chassis 上的 `0x118` 档位遥测 |
 | 4 | 发送层无 epoch/新鲜度屏障、无重试与队列清理；补发不等总线；回显指纹可能误吞 | 属实（简化版风险） | ① 补发增加“总线在线”门控：最近 2 s 内必须收到过**非自发**帧（`rt.stockRxMs`）；② `canSend` 超时后 `twai_clear_transmit_queue()` + 同链路代次内重试一次，跨代（重装/BUS-OFF）放弃；③ `gLinkEpoch` 在重装/BUS-OFF 时 +1 并清空回显指纹；④ 回显指纹改**一次性消费**（每个 TX 指纹只吞一帧） |
 | 5 | NVS 写入更激进：0x331 载荷一变就写 flash | 属实 | `nrPersistIfDirty()` 改为**每次上电最多落盘 1 次**（缓存首个 0x331 补丁载荷），之后不再擦写 flash |
+
+
+## 零之二、1.0.2 对第二轮评审（P0/P1）的处理
+
+| 项 | 处理 |
+|---|---|
+| 默认 `LISTEN_ONLY` | `Settings::inject` 出厂默认改 `false`，`settingsLoad()` 缺省也读 `false`；新设备/恢复默认后必须短按 G39 或网页显式开启才重装为 NORMAL。已有 NVS 里保存的 `inject=true` 仍按“保留上次配置”恢复 |
+| 发送层有界重试 | `canSend()` 改为 3 次尝试，等待 **5 / 15 / 30 ms**；每次超时先 `twai_clear_transmit_queue()`，链路代次变化或离线立即放弃；累计 `tx_retry` / `tx_retry_fail` |
+| 补发节流按成功计 | `nrTick()` 先占“尝试节流”`nrLastTryMs`（失败不推进 `nrBurst` / `nrLastTxMs`）；只有 `canSend` 成功才消耗一个 100 ms 周期与 600 帧额度；`nrArmWindow/nrLeftSec/nrTick` 的窗口字段统一在 `gNrMux` 临界区内读写 |
+| bus-awake 门控 | `LINK_LIVE_MS` 由 2 s 提到 **3 s**；`nrTick()` 要求 3 s 内有非自发帧，否则不盲发（冷车/断线不会把 TWAI 推到 BUS-OFF） |
+| 能力侦听 | 新增 `rt.seen331/399/3fd/3f8/118/370/39b/257/129`：上电 1.5 s 后收到的非自发帧按 ID 累计；网页新增「总线能力侦听」卡片，绿色=本次上电见过；缺帧功能自然 fail-closed（没有原帧就不会动作） |
+| 串口不再阻塞 CAN | `logEvent()` 只写环形日志 + 一个 12 条串口队列（临界区）；新增 `logFlush()` 仅在 `loop()` 里真正 `Serial.printf`，CAN 任务不再直接碰 115200 串口 |
+| Web 同源校验 | `/api/set`、`/api/action` 检查 `Origin`：必须缺省（非浏览器）或等于 `http://192.168.4.1` / `http://<Host>`，否则 403 |
+| Hands-Off 默认关 | `handsoff` 仍为默认关，网页标注“Chassis 副本未经实车确认，默认关” |
+
+**本轮明确没做（留作后续 / 需额外硬件或抓包）**
+- HW4 的 `0x399` 仅 ISA/`0x39B` 分流：T2 v3.30.3 中没有这条分支（标准 profile 的 `0x399` 在 Chassis B 直接当 DAS_status，`0x39B` 是 Legacy Body 路由），本固件目标又是 SOP6–SOP9 老款 3/Y，故未引入未经证实的 HW4 分流。
+- `0x370` 扭矩 Nag：要恢复需改接 Party（2/3）并做完整 Mode H/门控；本路（13/14 Chassis）保持删除。
+- `0x334` 加速模式、`0x3F8` bit40/41/遥测位、FSD 主开关 bit46/60、`0x318` OTA、`0x39B` Autopark 解析、WebSocket/blackbox/OTA 回滚、host 纯函数单测：未实现，属 P2。
 
 ---
 
@@ -113,17 +132,17 @@
 
 ---
 
-## 四、编译信息（1.0.1）
+## 四、编译信息（1.0.2）
 
 | 项 | 值 |
 |---|---|
 | 工具链 | Arduino-ESP32 core **2.0.17** + arduino-cli 1.6.1，FQBN `esp32:esp32:m5stack-atom`，`--warnings all` 零警告 |
 | 依赖库 | Adafruit NeoPixel 1.16.0（仅此一项） |
-| 程序空间 | 797 797 B（**60%**） |
-| 全局 RAM | 46 184 B（**14%**） |
-| 应用 bin | `firmware/atom-chassis-fw-1.0.1.bin`，804 368 B，烧 `0x10000` |
-| 合并 bin | `firmware/atom-chassis-fw-1.0.1-merged.bin`，869 904 B，烧 `0x0`（推荐） |
-| SHA-256 | app `d6b7eee03793bdcf0a713502df6c05a0dbd601ebe9dc042835a80b5de41ffbf8`<br>merged `4caf11d92b80c2ec071d2733d8514f79f7726ede9233ac85871f93d26ba28f1d` |
+| 程序空间 | 800 077 B（**61%**） |
+| 全局 RAM | 47 088 B（**14%**） |
+| 应用 bin | `firmware/atom-chassis-fw-1.0.2.bin`，806 656 B，烧 `0x10000` |
+| 合并 bin | `firmware/atom-chassis-fw-1.0.2-merged.bin`，872 192 B，烧 `0x0`（推荐） |
+| SHA-256 | app `4767265f6764df6c3bb5214c2ee96c93ba150beac239e065893650b426fc4eca`<br>merged `a71c4e41052c1c41f0bbd50555e9081f971953d4dc3b6715d25a4779162f3f19` |
 
 ---
 

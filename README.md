@@ -2,7 +2,7 @@
 
 把 [t2can-universal-unlock](https://github.com/06066060606060/t2can-universal-unlock) 的 **Chassis 单路 CAN** 功能 + [t2can-no-reboot](https://github.com/baicyber/t2can-no-reboot) 的 0x331 补发，精简移植到 **M5Stack ATOM Lite (ESP32-PICO-D4) + Atomic CAN Base (CA-IS3050G)**，只接 **X179 的 13/14 脚（Chassis CAN，老款 Model 3/Y SOP6–SOP9）**。
 
-> 当前版本 **1.0.1-chassis**：按 T2 v3.30.3 源码重新核对帧路由，修正 0x399（TSL9/ISA）的计数器与校验、补 AP/NOA 门控、删除不在本路的 0x370/0x257/0x129。变更明细见 [docs/firmware-notes.md](docs/firmware-notes.md)。
+> 当前版本 **1.0.2-chassis**：1.0.1 修正了 0x399 TSL9/ISA 计数+校验+12 s 窗口、AP/NOA 门控并删除 Party-only 帧；1.0.2 追加默认 `LISTEN_ONLY`、发送 5/15/30 ms 有界重试、补发 bus-awake(3 s) 与按成功节流、能力侦听卡片、串口异步输出、Web Origin 校验。变更明细见 [docs/firmware-notes.md](docs/firmware-notes.md)。
 
 ## 功能（全部在 Chassis 单路内闭环）
 
@@ -48,18 +48,18 @@ arduino-cli compile --fqbn esp32:esp32:m5stack-atom --warnings all atom-chassis-
 
 | 文件 | 大小 | 烧录地址 |
 |---|---|---|
-| `firmware/atom-chassis-fw-1.0.1-merged.bin` | 869,904 B | `0x0`（推荐） |
-| `firmware/atom-chassis-fw-1.0.1.bin` | 804,368 B | `0x10000` |
+| `firmware/atom-chassis-fw-1.0.2-merged.bin` | 872,192 B | `0x0`（推荐） |
+| `firmware/atom-chassis-fw-1.0.2.bin` | 806,656 B | `0x10000` |
 
 ```bash
-esptool.py --chip esp32 --baud 460800 write_flash 0x0 firmware/atom-chassis-fw-1.0.1-merged.bin
+esptool.py --chip esp32 --baud 460800 write_flash 0x0 firmware/atom-chassis-fw-1.0.2-merged.bin
 ```
 
-占用：Flash 60%（797,797 B）、RAM 14%（46,184 B）。
+占用：Flash 61%（800,077 B）、RAM 14%（47,088 B）。
 
 ## 操作
 
-- 上电：WiFi 关闭，按 NVS 配置自动注入（默认注入开）；1.5 s 内不处理帧，3 s 内不响应按键
+- 上电：出厂/恢复默认 **LISTEN_ONLY（不注入）**，需短按 G39 或网页显式开启后才是 `INJECT ARMED`；已有 NVS 按上次配置恢复；WiFi 上电恒关；1.5 s 内不处理帧，3 s 内不响应按键
 - **G39 短按**：切 CAN 注入（写 NVS）；**长按 1.5 s**：开/关 WiFi AP（`ATOM-CHASSIS` / `chassis123`，`192.168.4.1`）
 - 灯（G27）：AP 彩虹 > TLSSC 绿 > 注入失败红 1 Hz 闪 > WiFi 蓝 > 待机红常亮
 
@@ -88,7 +88,7 @@ atom-chassis-webui.html 1.0.0 时期的网页原型（mock 数据，已过时）
 - 0x399 在 Chassis B 是 T2 源码路由结论，仍建议上车前 listen-only 确认（网页“0x399 收帧”）
 - TSL9 是整帧克隆实现，未含 T2 的多级 TX 队列；R79 未做手动驾驶/Summon 暂停与多段重试
 - ULC Snooze 为 30 s 定时保持；TLSSC 未做高速/NOA 门控
-- 无发送多段重试、无 OTA、无抓包页、无登录鉴权
+- 发送为单次 3 档有界重试（5/15/30 ms），非 T2 多段调度；无 OTA、无抓包页、无登录鉴权（仅 Origin 校验 + AP WPA2）
 
 ## 致谢
 

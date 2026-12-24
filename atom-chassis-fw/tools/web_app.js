@@ -137,6 +137,15 @@
     $("tGear").textContent = (S.gear && S.gear !== "?") ? S.gear : "—";
     $("tDas").textContent = S.das;
 
+    [["cap331","seen331","0x331"],["cap399","seen399","0x399"],["cap3fd","seen3fd","0x3FD"],
+     ["cap3f8","seen3f8","0x3F8"],["cap118","seen118","0x118"],["cap370","seen370","0x370"],
+     ["cap39b","seen39b","0x39B"],["cap257","seen257","0x257"],["cap129","seen129","0x129"]
+    ].forEach(function(cap){
+      const el = $(cap[0]); const n = S[cap[1]] || 0;
+      el.className = "chip" + (n > 0 ? " good" : "");
+      el.innerHTML = cap[2] + " <b>" + n + "</b>";
+    });
+
     /* 事件日志（固件侧环形缓冲，最新在前） */
     const logs = S.logs || [];
     const sig = logs.map(function(l){ return l.t + l.m; }).join("|");

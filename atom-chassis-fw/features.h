@@ -103,40 +103,57 @@ void nrPersistIfDirty() {
 }
 
 void nrArmWindow(uint32_t now, uint32_t delayMs) {
+  portENTER_CRITICAL(&gNrMux);
   nrWinStartMs = now + delayMs;
   nrWinEndMs = nrWinStartMs + NR_WINDOW_MS;
   nrBurst = 0;
   nrLastTxMs = 0;
+  portEXIT_CRITICAL(&gNrMux);
   rt.burstAtMs = now;
 }
 
 float nrLeftSec(uint32_t now) {
-  if (nrWinEndMs == 0) return 0.0f;
-  if ((int32_t)(nrWinEndMs - now) <= 0) return 0.0f;
-  return (float)(nrWinEndMs - now) / 1000.0f;
+  portENTER_CRITICAL(&gNrMux);
+  const uint32_t end = nrWinEndMs;
+  portEXIT_CRITICAL(&gNrMux);
+  if (end == 0) return 0.0f;
+  if ((int32_t)(end - now) <= 0) return 0.0f;
+  return (float)(end - now) / 1000.0f;
 }
+
+static uint32_t nrLastTryMs = 0;   // 只受 gNrMux 保护：失败后按节流再试
 
 static void nrTick(uint32_t now) {
   if (!cfg.inject || !cfg.tlssc_restore || !cfg.no_reboot) return;
   if (!nrValid) return;
-  if (nrWinEndMs == 0 || (int32_t)(now - nrWinEndMs) >= 0) return;
-  if ((int32_t)(now - nrWinStartMs) < 0) return;
   // 总线不在线（休眠 / 线束未接 / 无其它节点）绝不盲发，避免错误计数堆到 BUS-OFF
   if (!canLinkLive(now)) return;
   if (nrLastStockMs && (uint32_t)(now - nrLastStockMs) < CAN_STOCK_FRESH_MS) return;  // 车自己在发 → 让位
-  if ((uint32_t)(now - nrLastTxMs) < NR_PERIOD_MS) return;
-  if (nrBurst >= NR_MAX_FRAMES) return;
 
   uint8_t buf[8];
   uint8_t n;
+  bool go = false;
   portENTER_CRITICAL(&gNrMux);
-  memcpy(buf, nrFrame, 8);
-  n = nrLen;
+  if (nrWinEndMs != 0 && (int32_t)(now - nrWinEndMs) < 0 &&
+      (int32_t)(now - nrWinStartMs) >= 0 &&
+      nrBurst < NR_MAX_FRAMES &&
+      (uint32_t)(now - nrLastTxMs) >= NR_PERIOD_MS &&
+      (uint32_t)(now - nrLastTryMs) >= NR_PERIOD_MS) {
+    memcpy(buf, nrFrame, 8);
+    n = nrLen;
+    nrLastTryMs = now;      // 先占“尝试节流”，失败不推进 nrLastTxMs / nrBurst
+    go = true;
+  }
   portEXIT_CRITICAL(&gNrMux);
+  if (!go) return;
 
-  nrLastTxMs = now;
-  nrBurst++;
-  if (canSend(0x331, buf, n)) rt.nrSent++;
+  if (canSend(0x331, buf, n)) {
+    portENTER_CRITICAL(&gNrMux);
+    nrLastTxMs = now;       // 只有发送成功才算一个周期
+    nrBurst++;
+    portEXIT_CRITICAL(&gNrMux);
+    rt.nrSent++;
+  }
 }
 
 static void handle331(const twai_message_t &f, uint32_t now) {
@@ -340,11 +357,16 @@ static void canHandleFrame(const twai_message_t &f) {
   rt.stockRxMs = now;                 // 真实外部帧 → 总线在线
 
   switch (f.identifier) {
-    case 0x331: handle331(f, now); break;
-    case 0x3FD: handle3FD(f, now); break;
-    case 0x3F8: handle3F8(f, now); break;
-    case 0x399: handle399(f, now); break;
-    case 0x118: handle118(f); break;
+    case 0x331: rt.seen331++; handle331(f, now); break;
+    case 0x3FD: rt.seen3fd++; handle3FD(f, now); break;
+    case 0x3F8: rt.seen3f8++; handle3F8(f, now); break;
+    case 0x399: rt.seen399++; handle399(f, now); break;
+    case 0x118: rt.seen118++; handle118(f); break;
+    // 能力侦听：本路不处理的帧也统计“是否出现”，供网页判断此 tap 可用性
+    case 0x370: rt.seen370++; break;
+    case 0x39B: rt.seen39b++; break;
+    case 0x257: rt.seen257++; break;
+    case 0x129: rt.seen129++; break;
     default: break;
   }
 }
