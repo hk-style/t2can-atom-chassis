@@ -4,7 +4,7 @@
 // ─────────────────────────────────────────────────────────────
 #pragma once
 
-#define FW_VERSION "1.0.6-chassis"
+#define FW_VERSION "1.0.7-chassis"
 
 // ── 硬件引脚（ATOM Lite 固定，不可改） ──
 // Atomic CAN Base 走 Atomic Bus：G22 = CAN_TX → 收发器 TXD
@@ -20,8 +20,13 @@
 #define CAN_BITRATE_HZ 500000UL
 #define LINK_LIVE_MS 3000UL          // 只有最近 3 s 收到过"非自发"帧才认为总线在线
 #define CAN_TX_ATTEMPT_WAITS 3       // canSend 有界重试次数：5 / 15 / 30 ms
-#define CAN_BOOT_SETTLE_MS 1500UL   // 上电后等总线电平稳定再处理帧
-#define CAN_STOCK_FRESH_MS 2000UL   // 0x331 车端新鲜窗口
+// 1.0.7 P0-1：1500 ms 固定静默是软件凭空加的、无硬件依据（CA-IS3050G 上电稳定是 µs/ms 级）。
+// 对齐 T2/P4 的 delay(100)「CAN startup is not held here」，只保留 100 ms 覆盖收发器上电；
+// 真正的总线稳定证据是「首帧到达」，而不是固定延时。
+#define CAN_BOOT_SETTLE_MS 100UL    // 上电后仅等收发器电平稳定，不阻塞 CAN 启动
+// 1.0.7 P0-3：0x331 约 1 Hz，原 2000 ms 让位窗口等于「只要车在发就永远不补发」，方向反了。
+// 对齐 P4 service_settings.h chinaRestoreEcho 的 (millis()-ms)<=100u，只避让车端帧本身。
+#define CAN_STOCK_FRESH_MS 100UL    // 车端 0x331 后 100 ms 内避让，之后立即允许补发
 #define CAN_STOCK_STALE_MS 3000UL   // 判定总线"安静"的超时
 
 // ── 1.0.3 统一 TX 门控 / 1.0.4 可配置开关与语义纠偏 ──
@@ -67,8 +72,11 @@
 #define NR_WINDOW_MS 60000UL
 #define NR_PERIOD_MS 100UL          // 稳定期 10 Hz
 #define NR_FAST_MS 5000UL           // 开窗后前 5 s 快速补发
-#define NR_FAST_PERIOD_MS 50UL      // 快速期 20 Hz
-#define NR_MAX_FRAMES 600UL
+// 1.0.7 P0-3：20 Hz → 40 Hz，让补丁帧在车机读配置的瞬间更可能已在总线上；
+// 5 s × 40 Hz = 200 帧 + 55 s × 10 Hz = 550 帧 = 750 帧，故上限同步 600 → 800，
+// 否则 60 s 窗口尾段会被 nrBurst 提前截断。
+#define NR_FAST_PERIOD_MS 25UL      // 快速期 40 Hz
+#define NR_MAX_FRAMES 800UL
 #define NR_WAKE_GAP_MS 6000UL       // 0x331 消失 >6 s 重现（休眠唤醒）→ 重开窗
 #define NR_BUS_GAP_MS 6000UL        // 任意 CAN B 帧静默 >6 s 后恢复 → 重开窗
 

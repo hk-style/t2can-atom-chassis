@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Host-side pure-function tests for t2can-atom-chassis (1.0.6).
+"""Host-side pure-function tests for t2can-atom-chassis (1.0.7).
 
 The firmware's decision logic lives in atom-chassis-fw/fw_pure.h (plain C++,
 no Arduino/FreeRTOS).  These tests do two things:
@@ -408,11 +408,14 @@ class TestHeaderContract(unittest.TestCase):
                      "#define FW_BRAKE_STATUS_ID     0x145u",
                      "#define FW_IBST_STATUS_ID      0x39Du"):
             self.assertIn(line, self.pure, line)
-        for key, val in (("FW_VERSION", '"1.0.6-chassis"'),
+        for key, val in (("FW_VERSION", '"1.0.7-chassis"'),
                          ("TX_FRESH_MS", "25UL"), ("LINK_LIVE_MS", "3000UL"),
                          ("ADMIN_HOLD_COOLDOWN_MS", "3000UL"),
                          ("BRAKE_FRESH_MS", "250UL"),
-                         ("NR_FAST_PERIOD_MS", "50UL"),
+                         ("NR_FAST_PERIOD_MS", "25UL"),
+                         ("NR_MAX_FRAMES", "800UL"),
+                         ("CAN_BOOT_SETTLE_MS", "100UL"),
+                         ("CAN_STOCK_FRESH_MS", "100UL"),
                          ("NR_FAST_MS", "5000UL"),
                          ("NR_WAKE_GAP_MS", "6000UL"),
                          ("NR_BUS_GAP_MS", "6000UL"),
@@ -524,7 +527,7 @@ class TestWifiConfig105(unittest.TestCase):
         self.assertLess(html.find('<div class="rn">热点名称'), html.find('<div class="rn">热点密码'))
         self.assertIn('id="apSsidTxt"', html)
         self.assertIn('id="btnApSsid"', html)
-        self.assertIn("fw 1.0.6-chassis", html)
+        self.assertIn("fw 1.0.7-chassis", html)
         self.assertIn("1.0.3 起 · 1.0.4 可配置", html)
         self.assertIn('setKey("ap_ssid", v)', js)
         self.assertIn('$("apSsidTxt").textContent', js)
@@ -643,9 +646,139 @@ class TestRuntime106Contract(unittest.TestCase):
             self.assertIn('id="' + ident + '"', self.html, ident)
             self.assertIn('$("' + ident + '")', self.js, ident)
         self.assertIn("S.sup_state", self.js)
-        self.assertIn("fw 1.0.6-chassis", self.html)
+        self.assertIn("fw 1.0.7-chassis", self.html)
         self.assertIn("1.0.6 运行时", self.html)
         self.assertNotIn("连续 8 s 无非自发帧或错误计数超阈值", self.html)
+
+
+# ── 1.0.7 开机时序：静默期 / 车端让位 / 补发周期与帧预算 ──
+BOOT_SETTLE_MS = 100
+STOCK_YIELD_MS = 100
+NR_FAST_MS_107 = 5000
+NR_FAST_PERIOD_107 = 25
+NR_PERIOD_107 = 100
+NR_WINDOW_107 = 60000
+NR_MAX_FRAMES_107 = 800
+
+
+def boot_frame_handled(now, boot_ms, settle_ms):
+    return ((now - boot_ms) & U32) >= settle_ms
+
+
+def stock_yield_active(now, last_stock_ms, yield_ms):
+    return last_stock_ms != 0 and ((now - last_stock_ms) & U32) < yield_ms
+
+
+def nr_period(now, win_start_ms, fast_ms, fast_period, period):
+    return fast_period if ((now - win_start_ms) & U32) < fast_ms else period
+
+
+def nr_frames_in_window(fast_ms, fast_period, period, window_ms, cap):
+    planned = fast_ms // fast_period + (window_ms - fast_ms) // period
+    return min(planned, cap)
+
+
+class TestBootTiming107Behaviour(unittest.TestCase):
+    """1.0.7：首帧不再被秒级静默丢弃，车端 1 Hz 帧不再让位到永远。"""
+
+    def test_boot_settle_boundaries(self):
+        self.assertFalse(boot_frame_handled(99, 0, BOOT_SETTLE_MS))
+        self.assertTrue(boot_frame_handled(100, 0, BOOT_SETTLE_MS))
+        self.assertTrue(boot_frame_handled(101, 0, BOOT_SETTLE_MS))
+        self.assertFalse(boot_frame_handled(1099, 1000, BOOT_SETTLE_MS))
+        self.assertTrue(boot_frame_handled(1100, 1000, BOOT_SETTLE_MS))
+
+    def test_boot_settle_is_wrap_safe(self):
+        self.assertTrue(boot_frame_handled(50, U32 - 100, BOOT_SETTLE_MS))
+        self.assertFalse(boot_frame_handled(10, U32, 200))
+
+    def test_yield_window_boundaries(self):
+        self.assertTrue(stock_yield_active(1099, 1000, STOCK_YIELD_MS))
+        self.assertFalse(stock_yield_active(1100, 1000, STOCK_YIELD_MS))
+        self.assertFalse(stock_yield_active(1150, 1000, STOCK_YIELD_MS))
+        self.assertFalse(stock_yield_active(10000, 0, STOCK_YIELD_MS))
+
+    def test_yield_is_wrap_safe(self):
+        self.assertTrue(stock_yield_active(10, U32 - 50, STOCK_YIELD_MS))
+        self.assertFalse(stock_yield_active(10, U32 - 200, STOCK_YIELD_MS))
+
+    def test_one_hz_stock_frame_no_longer_yields_forever(self):
+        """回归核心：1 Hz 车端 0x331 下，100 ms 让位仍能补发；2000 ms 让位一帧都发不出。"""
+        allowed_new = allowed_old = 0
+        for now in range(1000, 2000, 25):          # 一秒内每 25 ms 检查一次
+            last_stock = 1000                     # 车端帧在 1000 ms 到达
+            if not stock_yield_active(now, last_stock, 100):
+                allowed_new += 1
+            if not stock_yield_active(now, last_stock, 2000):
+                allowed_old += 1
+        self.assertEqual(allowed_old, 0)
+        self.assertEqual(allowed_new, 36)
+
+    def test_fast_period_boundaries(self):
+        self.assertEqual(nr_period(4999, 0, NR_FAST_MS_107, NR_FAST_PERIOD_107, NR_PERIOD_107), 25)
+        self.assertEqual(nr_period(5000, 0, NR_FAST_MS_107, NR_FAST_PERIOD_107, NR_PERIOD_107), 100)
+        self.assertEqual(nr_period(60000, 0, NR_FAST_MS_107, NR_FAST_PERIOD_107, NR_PERIOD_107), 100)
+
+    def test_fast_period_switch_is_wrap_safe(self):
+        self.assertEqual(nr_period(10, U32 - 4000, NR_FAST_MS_107, NR_FAST_PERIOD_107, NR_PERIOD_107), 25)
+        self.assertEqual(nr_period(10, U32 - 9000, NR_FAST_MS_107, NR_FAST_PERIOD_107, NR_PERIOD_107), 100)
+
+    def test_frame_budget_covers_full_60s_window(self):
+        planned = nr_frames_in_window(5000, 25, 100, 60000, NR_MAX_FRAMES_107)
+        self.assertEqual(planned, 750)
+        self.assertLessEqual(planned, NR_MAX_FRAMES_107)
+        self.assertEqual(nr_frames_in_window(5000, 25, 100, 60000, 600), 600)
+        self.assertEqual(nr_frames_in_window(5000, 50, 100, 60000, 800), 650)
+
+
+class TestBootTiming107Contract(unittest.TestCase):
+    """1.0.7：源码必须真的用上新时序，且 P0-2 武装策略保持不变。"""
+    FW = ROOT / "atom-chassis-fw"
+
+    @classmethod
+    def setUpClass(cls):
+        cls.config = (cls.FW / "config.h").read_text(encoding="utf-8")
+        cls.feat = (cls.FW / "features.h").read_text(encoding="utf-8")
+        cls.link = (cls.FW / "can_link.h").read_text(encoding="utf-8")
+        cls.ino = (cls.FW / "atom-chassis-fw.ino").read_text(encoding="utf-8")
+        cls.html = (cls.FW / "web" / "shell.html").read_text(encoding="utf-8")
+
+    def test_config_timing_constants(self):
+        for line in ("#define CAN_BOOT_SETTLE_MS 100UL",
+                     "#define CAN_STOCK_FRESH_MS 100UL",
+                     "#define NR_FAST_PERIOD_MS 25UL",
+                     "#define NR_MAX_FRAMES 800UL"):
+            self.assertIn(line, self.config, line)
+        for stale in ("#define CAN_BOOT_SETTLE_MS 1500UL",
+                      "#define CAN_STOCK_FRESH_MS 2000UL",
+                      "#define NR_FAST_PERIOD_MS 50UL",
+                      "#define NR_MAX_FRAMES 600UL"):
+            self.assertNotIn(stale, self.config, stale)
+
+    def test_replay_window_starts_at_boot(self):
+        self.assertIn("nrArmWindow(gBootMs, 0)", self.ino)
+        self.assertNotIn("CAN_BOOT_SETTLE_MS + 500", self.ino)
+
+    def test_settle_guard_still_present_but_short(self):
+        self.assertIn("(uint32_t)(now - gBootMs) < CAN_BOOT_SETTLE_MS", self.feat)
+        self.assertIn("(now - gBootMs) >= CAN_BOOT_SETTLE_MS) nrTick(now)", self.link)
+        self.assertIn("首帧到达即视为总线已稳", self.feat)
+
+    def test_yield_still_uses_named_constant(self):
+        self.assertIn("(now - nrLastStockMs) < CAN_STOCK_FRESH_MS", self.feat)
+        self.assertNotIn("2000UL", self.feat)
+
+    def test_arm_strategy_unchanged_p0_2_not_touched(self):
+        self.assertIn("#define BOOT_ARM_STABLE_MS 2000UL", self.config)
+        self.assertIn("gAutoArmPending", self.link)
+        self.assertIn("(now - gBusStableSinceMs) >= BOOT_ARM_STABLE_MS", self.link)
+        self.assertIn("twaiBegin(false)", self.ino)
+
+    def test_web_version_and_no_stale_password_copy(self):
+        self.assertIn("fw 1.0.7-chassis", self.html)
+        self.assertIn("1.0.7 开机时序", self.html)
+        self.assertNotIn("密码首次上电随机生成", self.html)
+        self.assertNotIn("AP 密码随机化", self.ino)
 
 
 if __name__ == "__main__":

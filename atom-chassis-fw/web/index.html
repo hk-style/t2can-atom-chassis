@@ -150,7 +150,7 @@ footer b{color:var(--tx2);font-weight:600}
       <span class="dot" id="dot"></span>
       <div>
         <div class="t1">ATOM · Chassis CAN</div>
-        <div class="t2" id="subline">X179 13/14 · 500 kbps · fw 1.0.6-chassis</div>
+        <div class="t2" id="subline">X179 13/14 · 500 kbps · fw 1.0.7-chassis</div>
       </div>
     </div>
     <span class="pill" id="pillMode">LISTEN ONLY</span>
@@ -178,7 +178,7 @@ footer b{color:var(--tx2);font-weight:600}
       <div class="kinfo"><b>侧面键</b><span>硬件 RESET · 接 EN，只能复位，软件读不到</span></div>
       <span class="tag">不可编程</span>
     </div>
-    <p class="note" id="wifiNote"><b>上电恢复</b>：各项开关存在 NVS；<b>每次上电一律先 LISTEN_ONLY</b>，若上次保存了注入开，则等总线稳定观察 2 s 后才自动武装 NORMAL；出厂/恢复默认后需短按 G39 或网页显式开启。WiFi 不保存、上电恒关；G39 长按 1.5 s 打开，AP 名称 <b>ATOM-CHASSIS</b>，<b>密码首次上电随机生成</b>（串口启动日志可见，也可在下方「设备操作」里查看/修改），浏览器访问 <b>192.168.4.1</b>；再长按关闭，页面会断开。</p>
+    <p class="note" id="wifiNote"><b>上电恢复</b>：各项开关存在 NVS；<b>每次上电一律先 LISTEN_ONLY</b>，若上次保存了注入开，则等总线稳定观察 2 s 后才自动武装 NORMAL；出厂/恢复默认后需短按 G39 或网页显式开启。WiFi 不保存、上电恒关；G39 长按 1.5 s 打开，AP 名称 <b>ATOM-CHASSIS</b>，<b>默认热点密码 1234578</b>（串口启动日志可见，也可在下方「设备操作」里查看/修改），浏览器访问 <b>192.168.4.1</b>；再长按关闭，页面会断开。</p>
   </section>
 
   <!-- ── RGB 指示灯 ── -->
@@ -474,7 +474,8 @@ footer b{color:var(--tx2);font-weight:600}
     <b>固件</b>：ATOM Lite + Atomic CAN Base（CA-IS3050G）单路 Chassis 500 kbps；本页由设备 192.168.4.1 提供，数据来自 <span style="font-family:var(--mono)">/api/state</span>，操作走 <span style="font-family:var(--mono)">/api/set</span> 与 <span style="font-family:var(--mono)">/api/action</span>（均需 POST + CSRF）。<br>
     <b>1.0.3 安全层</b>：统一 TX 门控、驱动失败重装、任务看门狗、deadman 自动降级、配置快照、Web 写口收紧；host 侧纯函数单测见 <span style="font-family:var(--mono)">tests/test_fw_pure.py</span>。<br>
     <b>1.0.5 配网</b>：热点密码统一默认 1234578、热点名称可改，两者均存 NVS 并可在网页保存，下次开 AP 生效。<br>
-    <b>1.0.6 运行时</b>：RX 带预算批量排空、TWAI alerts 事件驱动、独立监督任务区分车辆休眠与 CAN 任务僵死；纯函数单测同步扩充。
+    <b>1.0.6 运行时</b>：RX 带预算批量排空、TWAI alerts 事件驱动、独立监督任务区分车辆休眠与 CAN 任务僵死；纯函数单测同步扩充。<br>
+    <b>1.0.7 开机时序</b>：上电静默 1.5 s → 100 ms、首帧到达即视为总线稳定，补发窗口从上电立即起算；车端 0x331 让位 2 s → 100 ms、快速期 20 → 40 Hz。武装策略不变。
   </footer>
 
 </main>

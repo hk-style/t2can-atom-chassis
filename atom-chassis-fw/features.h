@@ -133,13 +133,14 @@ static void nrTick(uint32_t now) {
   }
   // 总线不在线（休眠 / 线束未接 / 无其它节点）绝不盲发，避免错误计数堆到 BUS-OFF
   if (!canLinkLive(now)) return;
-  if (nrLastStockMs && (uint32_t)(now - nrLastStockMs) < CAN_STOCK_FRESH_MS) return;  // 车自己在发 → 让位
+  // 1.0.7 P0-3：只在车端帧后 100 ms 内避让（原 2000 ms 对 1 Hz 的 0x331 等于永久让位）
+  if (nrLastStockMs && (uint32_t)(now - nrLastStockMs) < CAN_STOCK_FRESH_MS) return;
 
   uint8_t buf[8];
   uint8_t n;
   bool go = false;
   portENTER_CRITICAL(&gNrMux);
-  // 1.0.4：开窗后前 5 s 以 20 Hz 补发，保证车机启动读配置时总线上已有帧
+  // 1.0.4 开窗后前 5 s 快速补发；1.0.7 由 20 Hz 提到 40 Hz，保证车机读配置时总线上已有帧
   const uint32_t period = (uint32_t)(now - nrWinStartMs) < NR_FAST_MS
                               ? NR_FAST_PERIOD_MS : NR_PERIOD_MS;
   if (nrWinEndMs != 0 && (int32_t)(now - nrWinEndMs) < 0 &&
@@ -353,7 +354,8 @@ static void brakeObserve145(const twai_message_t &f, uint32_t now) {
 
 static void canHandleFrame(const twai_message_t &f, uint32_t rxMs) {
   const uint32_t now = rxMs;          // 每帧 rx_ms：由 canTask 在出队时打上
-  // 上电 1.5 s 内只收不处理：等收发器与总线电平稳定
+  // 1.0.7 P0-1：上电仅 100 ms 不处理帧（覆盖收发器电平稳定）；
+  // 首帧到达即视为总线已稳，后续稳定性交给门控与 alerts，不再靠固定延时。
   if ((uint32_t)(now - gBootMs) < CAN_BOOT_SETTLE_MS) return;
   // 过滤自己刚发出的帧（TWAI NORMAL 模式会自收；每个 TX 指纹只吞一次）
   if (echoSeen(f.identifier, f.data, f.data_length_code, now)) return;

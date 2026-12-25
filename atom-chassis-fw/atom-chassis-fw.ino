@@ -12,12 +12,12 @@
 //
 // 1.0.3 安全层：
 //   统一 TX 门控、驱动安装失败自动重装、任务看门狗、deadman 自动退回 LISTEN_ONLY
-//   配置快照（loop 写 cfg、CAN 任务读 gCanCfg）、Web CSRF + 仅 POST、AP 密码随机化
+//   配置快照（loop 写 cfg、CAN 任务读 gCanCfg）、Web CSRF + 仅 POST
 // 1.0.4（对照 T2CAN Universal v3.30.3）：
 //   门控可配置（总闸 / bus / fresh / brake / admin 五个开关，默认全开，存 NVS）
 //   0x145 刹车互锁（250 ms 新鲜度，stale 源 fail-closed）；0x318 降级为"管理性保持"
 //   0x39B 纠偏为 Legacy Body DAS_status 路由侦听（不再当 Autopark 解析）
-//   no-reboot 补发前 5 s 20 Hz / 6 s 休眠唤醒 / epoch 变化重开窗
+//   no-reboot 补发前 5 s 快速期（1.0.7 起 40 Hz）/ 6 s 休眠唤醒 / epoch 变化重开窗
 //   驱动卸载容忍 0x102（v3.26.2）、NVS 写失败保留 dirty 重试（v3.28.2）
 // 1.0.5（Web/配网）：
 //   默认 热点密码统一 1234578（去掉 1.0.3 起的随机生成）、热点名称可改并存 NVS
@@ -26,6 +26,10 @@
 // 1.0.6（对照 T2 can_runtime.h 的运行时纪律）：
 //   RX 带预算批量排空（队列 128 / 每轮上限 32），TWAI alerts 事件驱动取代 500 ms 轮询
 //   独立 canSupervisorTask 区分「Tesla 正常休眠」与「CAN 任务僵死」：睡车不降级、僵死才重装
+// 1.0.7（开机时序，对照 T2/P4 delay(100) 与 P4 chinaRestoreEcho）：
+//   上电静默 1500 → 100 ms，首帧到达即为总线稳定证据；补发窗口从上电立即起算
+//   车端 0x331 让位窗口 2000 → 100 ms；快速期 20 → 40 Hz，帧上限 600 → 800
+//   武装策略（LISTEN_ONLY + 2 s 稳定观察后重装 NORMAL）不变
 //
 // 交互：
 //   G39 短按  → 切换 CAN 注入（写入 NVS）
@@ -200,7 +204,10 @@ void setup() {
   // 1.0.6：独立监督任务（同 core 0、更低优先级），不受 CAN 任务卡顿影响
   xTaskCreatePinnedToCore(canSupervisorTask, "canSup", 4096, nullptr, 3, nullptr, 0);
 
-  if (cfg.tlssc_restore && cfg.no_reboot) nrArmWindow(gBootMs, CAN_BOOT_SETTLE_MS + 500);
+  // 1.0.7 P0-1：补发窗口从上电立即起算（原 gBootMs+2 s 起点把车机读配置窗口整段错过）。
+  // 实际发送仍受统一 TX 门控约束：FW_BLOCK_DRIVER（未武装 LISTEN_ONLY）、
+  // FW_BLOCK_BUS（3 s bus-awake）、刹车互锁与管理性保持，不会盲发。
+  if (cfg.tlssc_restore && cfg.no_reboot) nrArmWindow(gBootMs, 0);
   if (cfg.ulc_snooze) snoozeArm(gBootMs);
 
   logEvent(0, "boot %s · Chassis 500k · inject=%d", FW_VERSION, cfg.inject ? 1 : 0);

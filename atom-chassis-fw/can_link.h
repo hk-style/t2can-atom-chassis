@@ -377,7 +377,8 @@ static void canTask(void *) {
       }
     }
 
-    // 补发调度（no-reboot）
+    // 补发调度（no-reboot）：1.0.7 起只受 100 ms 收发器稳定期约束；
+    // 窗口起点已归零，实际准入由 fwTxBlockReason() 统一判定。
     if (gTwaiReady && (now - gBootMs) >= CAN_BOOT_SETTLE_MS) nrTick(now);
   }
 }
