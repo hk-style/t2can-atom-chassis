@@ -438,19 +438,9 @@ footer b{color:var(--tx2);font-weight:600}
     <div class="row">
       <div class="rl">
         <div class="rn">恢复默认设置 <span class="tag" style="color:#ef5b5b">清 NVS</span></div>
-        <div class="rd">清空所有保存的开关，回到出厂值（WiFi 关、注入关 / LISTEN_ONLY、其余关）；WiFi 密码与热点名称也回到默认 <b>1234578 / ATOM-CHASSIS</b>。</div>
+        <div class="rd">清空所有保存的开关，回到出厂值（WiFi 关、注入关 / LISTEN_ONLY、其余关）；热点密码与热点名称也回到默认 <b>1234578 / ATOM-CHASSIS</b>。</div>
       </div>
       <button class="btn" id="btnFactory" type="button" style="border-color:#5a2626">重置</button>
-    </div>
-    <div class="row">
-      <div class="rl">
-        <div class="rn">WiFi 密码 <span class="tag">WPA2</span></div>
-        <div class="rd">当前：<b id="apPassTxt" style="font-family:var(--mono)">—</b>；统一默认 <b>1234578</b>，8–32 个可打印字符，改动存 NVS，下次长按开 AP 生效，改完需重新连 WiFi。</div>
-      </div>
-      <span style="display:flex;gap:6px;align-items:center">
-        <input id="apPassInput" type="text" maxlength="32" placeholder="新密码" style="width:110px">
-        <button class="btn" id="btnApPass" type="button">修改</button>
-      </span>
     </div>
     <div class="row">
       <div class="rl">
@@ -462,6 +452,16 @@ footer b{color:var(--tx2);font-weight:600}
         <button class="btn" id="btnApSsid" type="button">修改</button>
       </span>
     </div>
+    <div class="row">
+      <div class="rl">
+        <div class="rn">热点密码 <span class="tag">WPA2</span></div>
+        <div class="rd">当前：<b id="apPassTxt" style="font-family:var(--mono)">—</b>；统一默认 <b>1234578</b>，8–32 个可打印字符，改动存 NVS，下次长按开 AP 生效，改完需重新连 WiFi。</div>
+      </div>
+      <span style="display:flex;gap:6px;align-items:center">
+        <input id="apPassInput" type="text" maxlength="32" placeholder="新密码" style="width:110px">
+        <button class="btn" id="btnApPass" type="button">修改</button>
+      </span>
+    </div>
     <p class="note" id="apPassNote">写操作已加 Origin + CSRF 校验，且只接受 POST；重启 / 重置需前端两步确认并回带确认 token。密码与热点名称都立即写入 NVS，掉电不丢。</p>
     <p class="note" id="opsNote">两步确认：按钮点第一次变红字，3 秒内再点一次才生效。侧面键是 EN 硬件复位，不能当注入开关；要独立第二键，只能从 G21/G23/G25/G33 里挑一根外接轻触开关。</p>
   </section>
@@ -470,7 +470,7 @@ footer b{color:var(--tx2);font-weight:600}
     <b>非本路功能已裁掉</b>：自动打灯变道、Pedal Map / AP Drive Profile、电池预热、AP 右滚、Service Mode、Country / Map 伪装、0x293、0x25D，以及 0x370 扭矩 Nag / 0x257 车速 / 0x129 转向 —— 这些都在 Body / Party，Chassis 单路不收也不发。<br>
     <b>固件</b>：ATOM Lite + Atomic CAN Base（CA-IS3050G）单路 Chassis 500 kbps；本页由设备 192.168.4.1 提供，数据来自 <span style="font-family:var(--mono)">/api/state</span>，操作走 <span style="font-family:var(--mono)">/api/set</span> 与 <span style="font-family:var(--mono)">/api/action</span>（均需 POST + CSRF）。<br>
     <b>1.0.3 安全层</b>：统一 TX 门控、驱动失败重装、任务看门狗、deadman 自动降级、配置快照、Web 写口收紧；host 侧纯函数单测见 <span style="font-family:var(--mono)">tests/test_fw_pure.py</span>。<br>
-    <b>1.0.5 配网</b>：WiFi 密码统一默认 1234578、热点名称可改，两者均存 NVS 并可在网页保存，下次开 AP 生效。
+    <b>1.0.5 配网</b>：热点密码统一默认 1234578、热点名称可改，两者均存 NVS 并可在网页保存，下次开 AP 生效。
   </footer>
 
 </main>

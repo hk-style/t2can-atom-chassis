@@ -2,7 +2,7 @@
 
 把 [t2can-universal-unlock](https://github.com/06066060606060/t2can-universal-unlock) 的 **Chassis 单路 CAN** 功能 + [t2can-no-reboot](https://github.com/baicyber/t2can-no-reboot) 的 0x331 补发，精简移植到 **M5Stack ATOM Lite (ESP32-PICO-D4) + Atomic CAN Base (CA-IS3050G)**，只接 **X179 的 13/14 脚（Chassis CAN，老款 Model 3/Y SOP6–SOP9）**。
 
-> 当前版本 **1.0.5-chassis**：1.0.1 修正 0x399 TSL9/ISA 计数+校验+12 s 窗口；1.0.2 加默认 `LISTEN_ONLY`、有界重试、bus-awake、能力侦听、串口异步；1.0.3 补统一 TX 门控、驱动失败重装、看门狗 + deadman、配置快照、Web CSRF；1.0.4 对照 T2CAN Universal v3.30.3 做语义纠偏、加 0x145 刹车互锁与门控开关（总闸/bus/fresh/brake/admin，默认全开，存 NVS）、对齐 `tlssc_replay` 补发参数；**1.0.5 统一默认 WiFi 密码 `1234578`、热点名称可改，两者存 NVS 并可在网页保存**。变更明细见 [docs/firmware-notes.md](docs/firmware-notes.md)。
+> 当前版本 **1.0.5-chassis**：1.0.1 修正 0x399 TSL9/ISA 计数+校验+12 s 窗口；1.0.2 加默认 `LISTEN_ONLY`、有界重试、bus-awake、能力侦听、串口异步；1.0.3 补统一 TX 门控、驱动失败重装、看门狗 + deadman、配置快照、Web CSRF；1.0.4 对照 T2CAN Universal v3.30.3 做语义纠偏、加 0x145 刹车互锁与门控开关（总闸/bus/fresh/brake/admin，默认全开，存 NVS）、对齐 `tlssc_replay` 补发参数；**1.0.5 统一默认 热点密码 `1234578`、热点名称可改，两者存 NVS 并可在网页保存**。变更明细见 [docs/firmware-notes.md](docs/firmware-notes.md)。
 
 ## 功能（全部在 Chassis 单路内闭环）
 
@@ -40,16 +40,16 @@
 - **1.0.4 语义纠偏**：`0x39B` 在 T2 Universal 中是 Legacy Body 上的 DAS_status 网关翻译路由（按车型 profile 选择），**不是 Autopark**，本固件只侦听不解析；`0x318` 只作通用「管理性保持」输入（字段来自 flipper，Universal 无车端 OTA 安装解析）
 - 每次上电一律 LISTEN_ONLY，若上次保存了注入开，等总线稳定观察 2 s 后才自动武装 NORMAL
 - 驱动安装失败每 1 s 重装；`esp_task_wdt` 任务看门狗；连续 8 s 无非自发帧或错误计数超阈值 → deadman 自动退回 LISTEN_ONLY
-- `cfg` 快照化（loop 写、CAN 任务读 `gCanCfg`）；Web 仅 POST + Origin + CSRF token，重启/重置需确认 token；1.0.5 起 WiFi 密码统一默认 `1234578`、热点名称可改
+- `cfg` 快照化（loop 写、CAN 任务读 `gCanCfg`）；Web 仅 POST + Origin + CSRF token，重启/重置需确认 token；1.0.5 起 热点密码统一默认 `1234578`、热点名称可改
 - 1.0.5 顺手修：`settingsEqual()` 补上门控 5 键，避免只改开关时 dirty 被误判为"没变化"而不落盘；密码/SSID 输入限可打印 ASCII 且排除 `"` 与 `\`，防止破坏 `stateJson`
 - host 侧纯函数单测：`python tests/test_fw_pure.py`（**50 用例**，含 C 头契约检查与 1.0.5 配网契约检查）
 
 ## WiFi 配网（1.0.5）
 
-- 默认热点 `ATOM-CHASSIS`、默认 **WiFi 密码 `1234578`**（不再随机生成）；上电 WiFi 恒关，长按 G39 1.5 s 开启
-- 网页「设备操作」里可分别修改 **WiFi 密码**（8–32 字符）与 **热点名称**（1–32 字符），点「修改」即写 NVS，掉电不丢，**下次开 AP 生效**；改完需重新连 WiFi
+- 默认热点 `ATOM-CHASSIS`、默认 **热点密码 `1234578`**（不再随机生成）；上电 WiFi 恒关，长按 G39 1.5 s 开启
+- 网页「设备操作」里按 **热点名称 → 热点密码** 顺序排列，可分别修改（名称 1–32 字符、密码 8–32 字符），点「修改」即写 NVS，掉电不丢，**下次开 AP 生效**；改完需重新连 WiFi
 - 新增 NVS 键：`apssid`（string，热点名称）、`apv`（uchar，1.0.5 迁移标记）；旧版随机 `apkey` 在升级后首次上电会被重置为默认密码，用户自己改过的密码带 `apv>=5` 不受影响
-- 串口启动日志会打印当前热点名称与 WiFi 密码；「恢复默认设置」清 NVS 后两者回到默认值
+- 串口启动日志会打印当前热点名称与 热点密码；「恢复默认设置」清 NVS 后两者回到默认值
 
 ## 构建
 
@@ -73,7 +73,7 @@ arduino-cli compile --fqbn esp32:esp32:m5stack-atom --warnings all atom-chassis-
 esptool.py --chip esp32 --baud 460800 write_flash 0x0 firmware/atom-chassis-fw-1.0.5-merged.bin
 ```
 
-占用：Flash 61%（810,581 B）、RAM 14%（47,328 B），零警告。SHA-256：app `a631abd5…8cfffbfc`、merged `eb5cc64e…cbcb019b7`。
+占用：Flash 61%（810,581 B）、RAM 14%（47,328 B），零警告。SHA-256：app `f6714738…fe8dba46`、merged `3bd1933a…94b8323b2`。
 
 ## 操作
 

@@ -107,7 +107,7 @@ static String stateJson() {
   s += "\"seen39d\":"; s += String((unsigned long)rt.seen39d); s += ',';
   s += "\"gear\":\""; s += (char)rt.gear; s += "\",";
   s += "\"das\":"; s += String((unsigned long)rt.apState); s += ',';
-  // 1.0.3 安全层状态 / 1.0.4 门控开关与语义纠偏 / 1.0.5 WiFi 密码与热点名称
+  // 1.0.3 安全层状态 / 1.0.4 门控开关与语义纠偏 / 1.0.5 热点密码与热点名称
   s += "\"armed\":"; s += (gTwaiNormal ? "true" : "false"); s += ',';
   s += "\"csrf\":\""; s += gCsrf; s += "\",";
   s += "\"ap_pass\":\""; s += jsonEsc(gApPass); s += "\",";
@@ -216,7 +216,7 @@ static bool applySetting(const String &k, const String &v) {
     else { gSnoozeUntilMs = 0; logEvent(0, "ULC Snooze OFF"); }
   } else if (k == "ap_pass") {
     if (!apPassSet(v.c_str())) return false;
-    logEvent(1, "WiFi 密码已更新（下次开 AP 生效）");
+    logEvent(1, "热点密码已更新（下次开 AP 生效）");
   } else if (k == "ap_ssid") {
     if (!apSsidSet(v.c_str())) return false;
     logEvent(1, "热点名称已更新（下次开 AP 生效）");

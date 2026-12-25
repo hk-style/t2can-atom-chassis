@@ -484,8 +484,11 @@ class TestWifiConfig105(unittest.TestCase):
     def test_web_copy_and_inputs(self):
         html = self.read("web/shell.html")
         js = self.read("tools/web_app.js")
-        self.assertIn("WiFi 密码", html)
+        self.assertIn("热点密码", html)
+        self.assertNotIn("WiFi 密码", html)
         self.assertNotIn("AP 密码", html)
+        # 1.0.5 页面顺序：热点名称在前、热点密码在后
+        self.assertLess(html.find('<div class="rn">热点名称'), html.find('<div class="rn">热点密码'))
         self.assertIn('id="apSsidTxt"', html)
         self.assertIn('id="btnApSsid"', html)
         self.assertIn("fw 1.0.5-chassis", html)

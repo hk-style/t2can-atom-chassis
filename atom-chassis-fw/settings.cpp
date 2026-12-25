@@ -190,7 +190,7 @@ void settingsFactoryReset() {
     p.end();
   }
   settingsApplyDefaults();
-  // 1.0.5：NVS 已整区清空，内存里的 WiFi 密码/热点名称也要同步回默认，
+  // 1.0.5：NVS 已整区清空，内存里的 热点密码/热点名称也要同步回默认，
   // 否则重启前那 200 ms 网页仍会显示旧值（重启后 apPassLoad 也会写回默认）。
   strncpy(gApPass, AP_PASS_DEFAULT, AP_PASS_MAX);   gApPass[AP_PASS_MAX] = '\0';
   strncpy(gApSsid, WIFI_SSID_DEFAULT, WIFI_SSID_MAX); gApSsid[WIFI_SSID_MAX] = '\0';
@@ -211,7 +211,7 @@ void cfgSync() {
   portEXIT_CRITICAL(&gCfgMux);
 }
 
-// ── 1.0.5：WiFi 密码 / 热点名称（统一默认，之后可在网页修改并存 NVS） ──
+// ── 1.0.5：热点密码 / 热点名称（统一默认，之后可在网页修改并存 NVS） ──
 // 只允许可打印 ASCII 且不含 " 与 \：这两个字符会破坏 stateJson 的 JSON 拼接，
 // 控制字符则会污染串口日志。SSID 与密码用同一套校验。
 static bool apTextValid(const char *s, size_t minLen, size_t maxLen) {

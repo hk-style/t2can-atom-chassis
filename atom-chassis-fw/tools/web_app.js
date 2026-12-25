@@ -71,14 +71,14 @@
     post("/api/action", {do:"factory", confirm:S.csrf});
   });
 
-  /* ── 1.0.5：WiFi 密码 / 热点名称修改（存 NVS，下次开 AP 生效） ── */
+  /* ── 1.0.5：热点密码 / 热点名称修改（存 NVS，下次开 AP 生效） ── */
   const TXT_OK = /^[\x20-\x7E]+$/;   // 与固件 apTextValid 一致：可打印 ASCII，排除 " 与 \
   function textValid(v){ return TXT_OK.test(v) && v.indexOf('"') < 0 && v.indexOf("\\") < 0; }
 
   $("btnApPass").addEventListener("click", function(){
     const v = $("apPassInput").value.trim();
     if(v.length < 8 || v.length > 32 || !textValid(v)){
-      $("apPassNote").textContent = "WiFi 密码需 8–32 个可打印字符（不含引号/反斜杠）"; return;
+      $("apPassNote").textContent = "热点密码需 8–32 个可打印字符（不含引号/反斜杠）"; return;
     }
     setKey("ap_pass", v).then(function(r){
       $("apPassNote").textContent = (r && r.ok) ? "已保存到 NVS，下次长按开 AP 生效，需重新连 WiFi"

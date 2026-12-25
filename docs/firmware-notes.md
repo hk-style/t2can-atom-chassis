@@ -120,19 +120,19 @@
 
 ## 零之五、1.0.5 配网统一与门控落盘修正
 
-需求：默认 WiFi 密码统一、密码可网页修改保存、页面文案改为「WiFi 密码」、热点名称可改、版本号顺延。
+需求：默认 热点密码统一、密码可网页修改保存、页面文案改为「热点密码」、热点名称可改、版本号顺延。
 
 | 项 | 处理 |
 |---|---|
 | **统一默认密码** | 去掉 1.0.3 起的 `apPassRandom()` 随机生成；`config.h` 新增 `AP_PASS_DEFAULT "1234578"`、`WIFI_SSID_DEFAULT "ATOM-CHASSIS"`、`WIFI_SSID_MAX 32`；`apPassLoad()` 读不到有效 `apkey` 就落默认值 |
 | **旧版升级迁移** | 新增 NVS 标记 `apv`（uchar，值 5）。`apPassLoad()` 只在 `apv>=5` 时认可 `apkey`，因此从 1.0.3/1.0.4 升级首次上电会把旧随机密码重置为 `1234578`；用户后来自己改过的密码带 `apv=5`，不会被覆盖。恢复默认清 NVS 后同样回到默认 |
 | **热点名称可改** | 新增 `gApSsid` 与 `apSsidLoad()/apSsidSet()`，NVS 键 `apssid`（string，1–32 字符）；`toggleWifi()` 改用 `WiFi.softAP(gApSsid, gApPass)`；网页「设备操作」新增一行输入框 + 「修改」按钮，`/api/set` 新增 `k=ap_ssid`，`stateJson()` 新增 `ap_ssid` 字段 |
-| **网页文案** | 「AP 密码」统一改为「WiFi 密码」（页面显示当前值、默认值、8–32 字符说明）；新增「热点名称」行；「安全门控」卡片 hint 改为 `1.0.3 起 · 1.0.4 可配置`，消除同页版本号歧义 |
+| **网页文案** | 「AP 密码」统一改为「热点密码」（页面显示当前值、默认值、8–32 字符说明）；「设备操作」里按 **热点名称 → 热点密码** 顺序排列；「安全门控」卡片 hint 改为 `1.0.3 起 · 1.0.4 可配置`，消除同页版本号歧义 |
 | **保存可靠性** | 前端 `setKey()` 现在返回 `/api/set` 的结果，密码/热点名称保存成功或失败都有明确提示；`apPassSet()/apSsidSet()` 先校验再写 NVS，`putString` 返回 0 视为失败并拒绝更新内存值 |
 | **输入校验** | `apTextValid()` 只允许可打印 ASCII（0x20–0x7E）且排除 `"` 与 `\`：这两个字符会破坏 `stateJson()` 拼接，控制字符会污染串口日志；前端 `textValid()` 与固件一致。`stateJson()` 的 `ap_pass`/`ap_ssid` 也统一走 `jsonEsc()` |
 | **顺手修的落盘 bug** | 1.0.4 的 `settingsEqual()` 漏了 `gate_enable/gate_bus/gate_fresh/gate_brake/gate_admin`，只改门控开关时 `settingsService()` 会误判「值没变化」而丢弃 dirty，开关不会落盘；1.0.5 补齐 5 个字段 |
 
-**生效时机**：密码与热点名称都立即写 NVS，但 ESP32 的 `WiFi.softAP()` 已在 AP 期间绑定参数，所以**下次长按开 AP 才生效**，改完需重新连 WiFi。串口启动日志分两条打印当前热点名称与 WiFi 密码。
+**生效时机**：密码与热点名称都立即写 NVS，但 ESP32 的 `WiFi.softAP()` 已在 AP 期间绑定参数，所以**下次长按开 AP 才生效**，改完需重新连 WiFi。串口启动日志分两条打印当前热点名称与 热点密码。
 
 **单测**：`tests/test_fw_pure.py` 从 43 扩到 **50 用例**，新增 `TestWifiConfig105` 覆盖默认值、无随机生成、字符校验、`settingsEqual` 门控字段、`.ino` 运行时 SSID、`stateJson`/`applySetting` 的 `ap_ssid`、网页文案与输入控件。
 
@@ -172,7 +172,7 @@
 | 文件 | 作用 |
 |---|---|
 | `atom-chassis-fw.ino` | setup/loop、G39 按键状态机、SK6812 灯效、WiFi AP 开关、NVS 落盘调度 |
-| `config.h` | 引脚、窗口阈值、版本号（`1.0.5-chassis`）、默认 WiFi 密码/热点名称 |
+| `config.h` | 引脚、窗口阈值、版本号（`1.0.5-chassis`）、默认 热点密码/热点名称 |
 | `can_link.h` | TWAI 500 kbps、LISTEN_ONLY/NORMAL 切换、发送封装（重试/清队列/链路代次）、一次性回显过滤、总线在线判定、BUS-OFF 恢复 |
 | `features.h` | 0x331/0x3FD/0x3F8/0x399/0x118 处理、AP/NOA 门控、失败标志、Snooze |
 | `settings.cpp/.h` | 配置结构、NVS、运行统计、事件日志（8 条环形） |
@@ -226,7 +226,7 @@
 | `snooze` | bool | false | ULC Snooze（30 s） |
 | `c331` | string | — | 16 位 hex，补丁后 `0x331` 载荷（每上电最多写 1 次） |
 
-> **1.0.3 新增键**：`apkey`（string，8–32 字符）——WiFi 密码。1.0.3/1.0.4 为首次上电随机生成；**1.0.5 起统一默认 `1234578`**，可在网页「设备操作」里修改并存 NVS；恢复默认清 NVS 后回到默认值。
+> **1.0.3 新增键**：`apkey`（string，8–32 字符）——热点密码。1.0.3/1.0.4 为首次上电随机生成；**1.0.5 起统一默认 `1234578`**，可在网页「设备操作」里修改并存 NVS；恢复默认清 NVS 后回到默认值。
 >
 > **1.0.4 新增门控键**（bool，缺省 `true`，旧 NVS 无键即默认全开）：`gen` 总闸、`gbus` 3 s bus-awake、`gfr` ECHO 25 ms 新鲜度、`gbrk` 0x145 刹车互锁、`gadm` 0x318 管理性保持。驱动就绪闸是硬件底线，不提供开关。
 >
@@ -250,7 +250,7 @@
 | 全局 RAM | 47 328 B（**14%**） |
 | 应用 bin | `firmware/atom-chassis-fw-1.0.5.bin`，817 152 B，烧 `0x10000` |
 | 合并 bin | `firmware/atom-chassis-fw-1.0.5-merged.bin`，882 688 B，烧 `0x0`（推荐） |
-| SHA-256 | app `a631abd59a2ee8ebe478d8ae4361b339d952b284b1088be0eef0cad48cfffbfc`<br>merged `eb5cc64ec91a0d0c5994b74e9e32c75730b6bb9cae7fda03c2e3297cbcb019b7` |
+| SHA-256 | app `f67147381f037471e16321d1fe2f4ae948d7195c91e81f2668e5c884fe8dba46`<br>merged `3bd1933a896af1122c91a46a245355e4d74455275ae8e644339e97d94b8323b2` |
 
 ---
 
@@ -261,7 +261,7 @@
 3. TSL9 语义按 T2 默认（Extended 2/3/4→1 + 前 12 s），但本固件是整帧克隆而非 T2 的收改发多级队列，实车交互需台架验证。
 4. R79 未做 T2 的手动驾驶/Summon 暂停与多段重试；ULC Snooze 是 30 s 定时保持。
 5. 没有 OTA 升级、抓包/blackbox；升级只能 USB 重烧。
-6. 网页无登录，AP 开启时同网段设备都能改开关；但 1.0.3 起写操作必须 POST + `Origin` 同源 + CSRF token，重启/重置还需确认 token。1.0.5 起 WiFi 密码默认固定 `1234578`（安全性低于随机密码，仅适用于自有车辆/台架），可在网页修改并存 NVS；默认热点名称与默认密码请以串口日志为准。
+6. 网页无登录，AP 开启时同网段设备都能改开关；但 1.0.3 起写操作必须 POST + `Origin` 同源 + CSRF token，重启/重置还需确认 token。1.0.5 起 热点密码默认固定 `1234578`（安全性低于随机密码，仅适用于自有车辆/台架），可在网页修改并存 NVS；默认热点名称与默认密码请以串口日志为准。
 9. `0x318` 管理性保持、`0x145` 刹车位与 `0x39D` IBST_status 的位布局未经实车抓包确认；`0x39D` 只做能力侦听，不参与阻塞，避免错误解析造成假拦截。
 10. T2 的 2 ms 等待 / 150 ms 静默 / 340 ms 硬截止多段时序屏障、TX barrier 与紧急 flush 仍未移植；本固件的 TX barrier 等价物是 `gLinkEpoch` + `gTxMutex`。
 7. 统一 TX 门控依据的是「本帧出队时刻」的 `rx_ms`，并非总线上的真实到达时间戳；RX 队列严重积压时由 25 ms 新鲜度闸直接丢弃，配合 `rx_queue_high` 观测。该闸可用 `gate_fresh` 关闭（仅台架对照实验）。
