@@ -67,6 +67,15 @@ struct Runtime {
   volatile bool adminHold = false;        // 0x318 管理性保持（原 otaInstalling）
   volatile bool brakeBlocking = false;    // 任一已观察刹车源 applied / invalid / stale
   volatile uint8_t brakeSource = 0;       // 0 无 / 1 0x145 / 2 0x39D
+  // 1.0.6：批量排空 / alerts 事件驱动 / 独立 CAN 任务监督
+  volatile uint32_t rxDrainMax = 0;      // 单轮最大排空帧数（可观测）
+  volatile uint32_t rxQueueFull = 0;     // TWAI_ALERT_RX_QUEUE_FULL 次数
+  volatile uint32_t txAlertFail = 0;     // TWAI_ALERT_TX_FAILED 次数
+  volatile uint32_t busErrAlerts = 0;    // TWAI_ALERT_BUS_ERROR 次数
+  volatile uint32_t busOffRecover = 0;   // alerts 驱动的 BUS-OFF 恢复次数
+  volatile uint32_t supHbTimeouts = 0;   // 监督任务判定的 CAN 任务僵死次数
+  volatile uint32_t sleepEpisodes = 0;   // 判为 Tesla sleep 的次数
+  volatile uint8_t supState = 0;         // FwSupState: 0 ACTIVE / 1 SLEEP / 2 WEDGED
 };
 
 extern Settings cfg;        // 仅 loop 任务写

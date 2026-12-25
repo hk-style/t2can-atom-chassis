@@ -159,3 +159,33 @@ static inline bool fwCanTransmitAllowed(const FwTxGate *g, const FwGateMask *m,
 
 // ── 总线能力：见过至少一帧才认为此 tap 上该帧可用 ──
 static inline bool fwCapabilityAvailable(uint32_t count) { return count != 0u; }
+
+// ── 1.0.6：RX 批量排空预算（有界，防止单批独占 CAN 任务） ──
+static inline bool fwDrainAllowed(uint32_t drained, uint32_t budget) {
+  return drained < budget;
+}
+
+// ── 1.0.6：CAN 任务存活监督（对照 T2 canSupervisorTask 的睡车/僵死区分） ──
+enum FwSupState {
+  FW_SUP_ACTIVE = 0,   // 总线有帧 / 尚未建立过有效会话
+  FW_SUP_SLEEP  = 1,   // 会话后总线安静超过阈值：正常 Tesla sleep，被动等待
+  FW_SUP_WEDGED = 2    // 任务心跳超时：僵死，需重启 CAN 子系统并降级
+};
+
+static inline bool fwHeartbeatTimedOut(uint32_t now, uint32_t hbMs, uint32_t timeoutMs) {
+  return hbMs != 0u && (uint32_t)(now - hbMs) >= timeoutMs;
+}
+
+// 判定优先级：僵死 > 唤醒 > 未建立会话 > 已睡 > 新进入睡车 > 活跃。
+// busFresh 由「最近非自发帧」与 3 s 新鲜窗口推出；quietMs 从上次双活时刻起算。
+static inline FwSupState fwSupervisorState(bool heartbeatTimedOut, bool busFresh,
+                                           bool everActive, bool sleeping,
+                                           uint32_t now, uint32_t lastActiveMs,
+                                           uint32_t quietMs) {
+  if (heartbeatTimedOut) return FW_SUP_WEDGED;
+  if (busFresh) return FW_SUP_ACTIVE;
+  if (!everActive) return FW_SUP_ACTIVE;   // 上电还没见过有效会话，不误判为睡车
+  if (sleeping) return FW_SUP_SLEEP;
+  if (lastActiveMs != 0u && (uint32_t)(now - lastActiveMs) >= quietMs) return FW_SUP_SLEEP;
+  return FW_SUP_ACTIVE;
+}

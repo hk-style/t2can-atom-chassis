@@ -4,7 +4,7 @@
 // ─────────────────────────────────────────────────────────────
 #pragma once
 
-#define FW_VERSION "1.0.5-chassis"
+#define FW_VERSION "1.0.6-chassis"
 
 // ── 硬件引脚（ATOM Lite 固定，不可改） ──
 // Atomic CAN Base 走 Atomic Bus：G22 = CAN_TX → 收发器 TXD
@@ -30,13 +30,23 @@
 #define ADMIN_HOLD_STALE_MS 30000UL  // 0x318 帧消失 30 s 后自动释放（防止永久停发）
 #define BRAKE_FRESH_MS 250UL         // 0x145 / 0x39D 刹车新鲜度（v3.29.1）
 #define BRAKE_STALE_MS 1500UL        // 刹车源诊断显示用的过期阈值
-#define ECHO_TTL_MS 250UL           // 自回显指纹寿命，覆盖 rx_queue_len=32 的最坏排队延迟
-#define RX_QUEUE_HIGH_WATER 24U     // rx_queue_len=32，达到该值记为积压告警
+#define ECHO_TTL_MS 250UL           // 自回显指纹寿命，覆盖 RX_QUEUE_LEN=128 的最坏排队延迟
+
+// ── 1.0.6：RX 批量排空 / TWAI alerts 事件驱动 / 独立 CAN 任务监督 ──
+// TWAI 不提供入队时间戳，故同批帧共用「排空批次起点」作为保守 rx_ms；
+// 队列长度 × 帧间隔决定最坏排队延迟，由 RX_DRAIN_BUDGET 与 TX_FRESH_MS 共同约束。
+#define RX_QUEUE_LEN 128U           // TWAI RX 队列（1.0.5 为 32）
+#define RX_DRAIN_BUDGET 32U        // 每轮最多排空帧数：有界，防止独占 CAN 任务
+#define RX_QUEUE_HIGH_WATER 96U    // 128 队列的 75% 水位
+#define ALERT_DRAIN_BUDGET 16U     // 每轮最多读取的告警条数
+#define SUP_TICK_MS 100UL          // 独立监督任务周期
+#define SUP_HEARTBEAT_TIMEOUT_MS 3000UL  // CAN 任务心跳超时（对齐 T2 RECOVERY_TASK_HEARTBEAT_TIMEOUT_MS）
+#define SUP_SLEEP_QUIET_MS 5000UL        // 见过会话后总线安静这么久判为 Tesla sleep（对齐 T2 RECOVERY_SLEEP_QUIET_MS）
 
 // ── 1.0.3：可用性与自恢复 ──
 #define BOOT_ARM_STABLE_MS 2000UL   // 上电自动恢复注入前，要求总线稳定观察 2 s
 #define TWAI_REINSTALL_MS 1000UL    // 驱动安装失败后的重装间隔
-#define DEADMAN_IDLE_MS 8000UL      // NORMAL 下连续 8 s 无非自发帧 → 退回 LISTEN_ONLY
+// 1.0.6 起不再以「无帧时长」直接降级：车正常休眠与任务僵死由独立监督任务区分
 #define DEADMAN_ERR_LIMIT 96UL      // 错误计数持续超此值 → 退回 LISTEN_ONLY
 #define WDT_TIMEOUT_S 5             // 任务看门狗超时（秒）
 #define LOG_FLUSH_MAX 2             // 每轮 loop 最多输出的串口日志条数

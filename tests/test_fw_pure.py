@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Host-side pure-function tests for t2can-atom-chassis (1.0.4).
+"""Host-side pure-function tests for t2can-atom-chassis (1.0.6).
 
 The firmware's decision logic lives in atom-chassis-fw/fw_pure.h (plain C++,
 no Arduino/FreeRTOS).  These tests do two things:
@@ -134,6 +134,33 @@ def why(g, cls=ECHO, fresh_ms=25, bus_live_ms=3000, admin_cd=3000, m=None):
 
 def capability_available(count):
     return count != 0
+
+
+# ── 1.0.6 运行时纪律：排空预算 / 任务心跳 / 睡车与僵死区分 ──
+ACTIVE, SLEEP, WEDGED = 0, 1, 2
+
+
+def drain_allowed(drained, budget):
+    return drained < budget
+
+
+def heartbeat_timed_out(now, hb_ms, timeout_ms):
+    return hb_ms != 0 and ((now - hb_ms) & U32) >= timeout_ms
+
+
+def supervisor_state(hb_dead, bus_fresh, ever_active, sleeping,
+                     now, last_active_ms, quiet_ms):
+    if hb_dead:
+        return WEDGED
+    if bus_fresh:
+        return ACTIVE
+    if not ever_active:
+        return ACTIVE
+    if sleeping:
+        return SLEEP
+    if last_active_ms != 0 and ((now - last_active_ms) & U32) >= quiet_ms:
+        return SLEEP
+    return ACTIVE
 
 
 class TestChecksumAndCounter(unittest.TestCase):
@@ -365,7 +392,8 @@ class TestHeaderContract(unittest.TestCase):
                      "fwApActive", "fwApNoa", "fwInWindow", "fwHandsOnTarget",
                      "fwTlsscRestoreByte", "fwDasTransform", "fwTxBlockReason",
                      "fwCanTransmitAllowed", "fwCapabilityAvailable",
-                     "fwBrakeState", "fwBrakeSourceBlocking", "fwAdminHoldState"):
+                     "fwBrakeState", "fwBrakeSourceBlocking", "fwAdminHoldState",
+                     "fwDrainAllowed", "fwHeartbeatTimedOut", "fwSupervisorState"):
             self.assertIn("static inline", self.pure)
             self.assertIn(name + "(", self.pure, name)
 
@@ -380,7 +408,7 @@ class TestHeaderContract(unittest.TestCase):
                      "#define FW_BRAKE_STATUS_ID     0x145u",
                      "#define FW_IBST_STATUS_ID      0x39Du"):
             self.assertIn(line, self.pure, line)
-        for key, val in (("FW_VERSION", '"1.0.5-chassis"'),
+        for key, val in (("FW_VERSION", '"1.0.6-chassis"'),
                          ("TX_FRESH_MS", "25UL"), ("LINK_LIVE_MS", "3000UL"),
                          ("ADMIN_HOLD_COOLDOWN_MS", "3000UL"),
                          ("BRAKE_FRESH_MS", "250UL"),
@@ -388,7 +416,12 @@ class TestHeaderContract(unittest.TestCase):
                          ("NR_FAST_MS", "5000UL"),
                          ("NR_WAKE_GAP_MS", "6000UL"),
                          ("NR_BUS_GAP_MS", "6000UL"),
-                         ("DEADMAN_IDLE_MS", "8000UL"), ("ECHO_TTL_MS", "250UL")):
+                         ("RX_QUEUE_LEN", "128U"), ("RX_DRAIN_BUDGET", "32U"),
+                         ("RX_QUEUE_HIGH_WATER", "96U"),
+                         ("ALERT_DRAIN_BUDGET", "16U"),
+                         ("SUP_HEARTBEAT_TIMEOUT_MS", "3000UL"),
+                         ("SUP_SLEEP_QUIET_MS", "5000UL"),
+                         ("ECHO_TTL_MS", "250UL")):
             m = re.search(r"#define\s+" + key + r"\s+(\S+)", self.config)
             self.assertIsNotNone(m, key)
             self.assertEqual(m.group(1), val, key)
@@ -491,11 +524,128 @@ class TestWifiConfig105(unittest.TestCase):
         self.assertLess(html.find('<div class="rn">热点名称'), html.find('<div class="rn">热点密码'))
         self.assertIn('id="apSsidTxt"', html)
         self.assertIn('id="btnApSsid"', html)
-        self.assertIn("fw 1.0.5-chassis", html)
+        self.assertIn("fw 1.0.6-chassis", html)
         self.assertIn("1.0.3 起 · 1.0.4 可配置", html)
         self.assertIn('setKey("ap_ssid", v)', js)
         self.assertIn('$("apSsidTxt").textContent', js)
         self.assertIn("textValid(v)", js)
+
+
+class TestRuntime106Behaviour(unittest.TestCase):
+    """1.0.6：排空预算 / 任务心跳 / 睡车与僵死区分的边界与时钟回绕。"""
+
+    def test_drain_budget_boundaries(self):
+        self.assertTrue(drain_allowed(0, 32))
+        self.assertTrue(drain_allowed(31, 32))
+        self.assertFalse(drain_allowed(32, 32))
+        self.assertFalse(drain_allowed(33, 32))
+
+    def test_drain_budget_is_bounded_for_any_queue(self):
+        for budget in (1, 8, 32, 64):
+            n = 0
+            while drain_allowed(n, budget):
+                n += 1
+            self.assertEqual(n, budget)
+
+    def test_heartbeat_timeout_boundaries(self):
+        self.assertFalse(heartbeat_timed_out(12999, 10000, 3000))
+        self.assertTrue(heartbeat_timed_out(13000, 10000, 3000))
+        self.assertTrue(heartbeat_timed_out(20000, 10000, 3000))
+
+    def test_heartbeat_never_seen_and_uint32_wrap(self):
+        self.assertFalse(heartbeat_timed_out(10000, 0, 3000))
+        self.assertFalse(heartbeat_timed_out(10, U32 - 100, 3000))   # 仅 111 ms
+        self.assertTrue(heartbeat_timed_out(10, U32 - 100, 100))
+
+    def test_wedged_beats_every_other_input(self):
+        self.assertEqual(supervisor_state(True, True, True, False, 10000, 9000, 5000), WEDGED)
+        self.assertEqual(supervisor_state(True, False, False, True, 10000, 0, 5000), WEDGED)
+
+    def test_bus_fresh_means_active_even_when_sleeping(self):
+        self.assertEqual(supervisor_state(False, True, True, True, 10000, 0, 5000), ACTIVE)
+
+    def test_no_session_never_looks_like_sleep(self):
+        # 上电还没见过有效会话，总线安静也不能判成「车睡了」
+        self.assertEqual(supervisor_state(False, False, False, False, 60000, 0, 5000), ACTIVE)
+
+    def test_sleep_quiet_boundaries(self):
+        self.assertEqual(supervisor_state(False, False, True, False, 14999, 10000, 5000), ACTIVE)
+        self.assertEqual(supervisor_state(False, False, True, False, 15000, 10000, 5000), SLEEP)
+        self.assertEqual(supervisor_state(False, False, True, False, 20000, 0, 5000), ACTIVE)
+
+    def test_sleep_is_sticky_and_wrap_safe(self):
+        self.assertEqual(supervisor_state(False, False, True, True, 90000, 10000, 5000), SLEEP)
+        self.assertEqual(supervisor_state(False, False, True, False, 10, U32 - 100, 100), SLEEP)
+
+
+class TestRuntime106Contract(unittest.TestCase):
+    """1.0.6：固件必须真的用上批量排空、alerts 与独立监督任务。"""
+    FW = ROOT / "atom-chassis-fw"
+
+    @classmethod
+    def setUpClass(cls):
+        cls.pure = (cls.FW / "fw_pure.h").read_text(encoding="utf-8")
+        cls.link = (cls.FW / "can_link.h").read_text(encoding="utf-8")
+        cls.ino = (cls.FW / "atom-chassis-fw.ino").read_text(encoding="utf-8")
+        cls.web = (cls.FW / "web.h").read_text(encoding="utf-8")
+        cls.html = (cls.FW / "web" / "shell.html").read_text(encoding="utf-8")
+        cls.js = (cls.FW / "tools" / "web_app.js").read_text(encoding="utf-8")
+        cls.config = (cls.FW / "config.h").read_text(encoding="utf-8")
+
+    def test_pure_functions_and_priority(self):
+        body = self.pure[self.pure.find("static inline FwSupState fwSupervisorState"):]
+        body = body[:body.find("\n}")]
+        self.assertIn("if (heartbeatTimedOut) return FW_SUP_WEDGED;", body)
+        self.assertIn("if (busFresh) return FW_SUP_ACTIVE;", body)
+        self.assertIn("if (!everActive) return FW_SUP_ACTIVE;", body)
+        self.assertLess(body.find("FW_SUP_WEDGED"), body.find("if (busFresh)"))
+        self.assertIn("enum FwSupState", self.pure)
+        for name in ("FW_SUP_ACTIVE", "FW_SUP_SLEEP", "FW_SUP_WEDGED"):
+            self.assertIn(name, self.pure, name)
+
+    def test_config_has_no_legacy_idle_deadman(self):
+        self.assertNotIn("#define DEADMAN_IDLE_MS", self.config)
+        self.assertIn("#define SUP_HEARTBEAT_TIMEOUT_MS 3000UL", self.config)
+
+    def test_batched_drain_replaces_single_frame_per_loop(self):
+        self.assertIn("g.rx_queue_len = RX_QUEUE_LEN;", self.link)
+        self.assertNotIn("g.rx_queue_len = 32;", self.link)
+        self.assertIn("fwDrainAllowed(drained, RX_DRAIN_BUDGET)", self.link)
+        self.assertIn("twai_receive(&f, 0)", self.link)
+        self.assertIn("const uint32_t batchRxMs = millis();", self.link)
+        self.assertIn("rt.rxDrainMax", self.link)
+        self.assertNotIn("DEADMAN_IDLE_MS", self.link)
+
+    def test_alerts_are_event_driven(self):
+        self.assertIn("TWAI_ALERT_RX_QUEUE_FULL", self.link)
+        self.assertIn("TWAI_ALERT_TX_FAILED", self.link)
+        self.assertIn("TWAI_ALERT_BUS_ERROR", self.link)
+        self.assertIn("twai_read_alerts(&alerts, 0)", self.link)
+        self.assertIn("twaiHandleAlerts();", self.link)
+        self.assertIn("twai_initiate_recovery();", self.link)
+        self.assertIn("rt.busOffRecover++", self.link)
+
+    def test_independent_supervisor_task(self):
+        self.assertIn("static void canSupervisorTask(void *)", self.link)
+        self.assertIn("gCanHeartbeatMs = millis()", self.link)
+        self.assertIn("fwSupervisorState(", self.link)
+        self.assertIn("gSupRestartReq", self.link)
+        self.assertIn('canSupervisorTask, "canSup"', self.ino)
+
+    def test_state_json_exposes_new_health_fields(self):
+        for key in ("sup_state", "rx_drain_max", "rx_queue_full", "tx_alert_fail",
+                    "bus_err_alerts", "bus_off_recover", "sup_hb_timeouts",
+                    "sleep_episodes"):
+            self.assertIn('\\"' + key + '\\"', self.web, key)
+
+    def test_web_shows_supervisor_and_alerts(self):
+        for ident in ("secSup", "secDrain", "secAlerts"):
+            self.assertIn('id="' + ident + '"', self.html, ident)
+            self.assertIn('$("' + ident + '")', self.js, ident)
+        self.assertIn("S.sup_state", self.js)
+        self.assertIn("fw 1.0.6-chassis", self.html)
+        self.assertIn("1.0.6 运行时", self.html)
+        self.assertNotIn("连续 8 s 无非自发帧或错误计数超阈值", self.html)
 
 
 if __name__ == "__main__":

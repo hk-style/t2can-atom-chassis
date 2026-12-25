@@ -1,4 +1,4 @@
-# 固件调整说明（1.0.5-chassis）
+# 固件调整说明（1.0.6-chassis）
 
 适用硬件：**M5Stack ATOM Lite（ESP32-PICO-D4）+ Atomic CAN Base（CA-IS3050G）**，只接一路 **Chassis CAN（X179 13/14，老款 Model 3/Y SOP6–SOP9）**，500 kbps。
 来源工程：`06066060606060/t2can-universal-unlock` v3.30.3（下称 T2）的 `can_runtime.h` / `vehicle_logic.h` / `can_core.h` / `*_pure.h`；`baicyber/t2can-no-reboot` 的补发思路；`hypery11/flipper-tesla-fsd` 仅作对照。
@@ -43,7 +43,7 @@
 |---|---|
 | **统一 TX 准入** | 新增 `fw_pure.h` 纯函数头，`fwTxBlockReason()` 按 fail-closed 顺序判定：驱动就绪 → 3 s bus-awake → ECHO 帧 25 ms 新鲜度 → `0x318` OTA 安装 + 3 s 冷却 → `0x39B` 自动泊车 + 2 s 冷却。`canSend()` 成为唯一发送出口，带 `FwTxClass`（ECHO / REPLAY）；`nrTick()` 补发走 REPLAY 类，不受 25 ms 新鲜度限制但仍受其余门控。每帧由 `canTask` 在 `twai_receive` 出队时打 `rx_ms`，传给 `canHandleFrame(f, rxMs)`；拦截原因计入 `tx_block_*` 并在网页「安全门控」卡片显示 |
 | **驱动安装失败不再永久卡死** | `twaiBegin()` 返回 bool，失败时不声称 NORMAL、记 `install_fail` 并打 ERR 日志；`canTask` 每 1 s 重装一次。健康检查读 `msgs_to_rx`，达 `RX_QUEUE_HIGH_WATER` 记 `rx_queue_high` |
-| **任务看门狗 + deadman** | `esp_task_wdt_init(5, true)` + `esp_task_wdt_add(NULL)` + 每轮 `esp_task_wdt_reset()`；NORMAL 下连续 8 s 无非自发帧或错误计数持续 >96 时 `runtimeDegrade()` 立即静默并离线重装为 LISTEN_ONLY，由 loop 的 `serviceDeadman()` 把 `inject=false` 落到 NVS |
+| **任务看门狗 + deadman** | `esp_task_wdt_init(5, true)` + `esp_task_wdt_add(NULL)` + 每轮 `esp_task_wdt_reset()`；1.0.3–1.0.5 为「连续 8 s 无非自发帧或错误计数持续 >96 时 `runtimeDegrade()`」，**1.0.6 起无帧降级改由独立监督任务区分睡车/僵死**（见 §零之六），此处只保留错误计数 >96 一条；`runtimeDegrade()` 立即静默并离线重装为 LISTEN_ONLY，由 loop 的 `serviceDeadman()` 把 `inject=false` 落到 NVS |
 | **Web 写口收紧** | `/api/set` 只保留 POST；`originOk()` 要求 `Origin` 必须存在且匹配；新增每次开 AP 随机生成的 CSRF token（`csrfMake()`），写操作必须回带 `t`；`/api/action` 的 reboot/factory 还需 `confirm` 二次回带 token；AP 密码首次上电随机生成（`apkey`，**1.0.5 起改为统一默认 `1234578`**，见 §零之五）并可在网页「设备操作」修改 |
 | **配置快照** | `cfg` 仅 loop 写，`cfgSync()` 在 `gCfgMux` 下拷到 `gCanCfg`，CAN 任务每轮同步且只读快照；`gTlsOwned` / `gSnoozeUntilMs` 改 `volatile`；`serviceFailFlag` / `serviceSnooze` 保持在 loop 侧读 `cfg` |
 | **临界区缩小** | `stateJson()` 在 `gLogMux` 内只做一次 `memcpy` 到栈上 `EventLog snap[8]`，`String` 拼接与 `snprintf` 全部移到锁外 |
@@ -63,13 +63,13 @@
 | 帧完整性 | 0x334/0x249/0x293/0x399/0x370 均 counter+CRC/加和 | 同 T2 | 同 | 仅 `0x399` 经 `fwDasTransform()` 重算 counter+校验；0x3FD/0x3F8/0x331 未做（未经抓包确认） |
 | 双核状态 | `t2can_core_state.h` 原子/快照 | 同 T2 | 双路独立 | `gCfgMux` + `gCanCfg` 快照 + volatile 单字段 |
 | 抓包 / 可观测 | USB 抓包 + 溢出计数 + `VALIDATION.md` / `test/` | 同 T2 + 研究抓取 | SD 卡抓包回放 | 8 条环形日志 + 能力侦听 + 门控拦截计数 + `rx_queue_high` |
-| 单测 | host 侧 70 Python / 38 C++ / 22 JS 套件 | 同 T2 | — | `tests/test_fw_pure.py`（1.0.3 时 32 用例 → 1.0.4 扩到 43 用例 → 1.0.5 扩到 50 用例） |
+| 单测 | host 侧 70 Python / 38 C++ / 22 JS 套件 | 同 T2 | — | `tests/test_fw_pure.py`（1.0.3 时 32 用例 → 1.0.4 扩到 43 用例 → 1.0.5 扩到 50 用例 → 1.0.6 扩到 66 用例） |
 
 > 注：评审建议的 `canTransmitAllowed()` 是**目标接口名**，T2 v3.30.3 源码里没有这个确切函数，对应的是散在各处的门控；本固件用 `fwTxBlockReason()` 统一实现等价判定。
 
 ### host 单测
 
-`tests/test_fw_pure.py`（`python tests/test_fw_pure.py`）共 **50 用例**（1.0.5 新增 7 个配网契约用例）：校验和/计数器（含回绕、低 4 位保留）、`fwDasTransform` 的序列/窗口/ISA 独立/只加一次 counter、新鲜度 24/25/26 ms 与 uint32 时钟回绕、AP/NOA 门控、能力 fail-closed、TX 门控的 ECHO/REPLAY 分类与冷却期、fail-closed 判定顺序、以及 C 头契约检查（常量、纯函数存在、`fwDasTransform` 先 counter 后 checksum、`fwTxBlockReason` 拦截顺序）、1.0.4 新增的门控开关独立性与刹车新鲜度、1.0.5 新增的配网契约检查）。本机无 host C++ 编译器，故采用「Python 参考实现 + 头文件源码契约」双保险；C 头语法由 arduino-cli 编译覆盖。
+`tests/test_fw_pure.py`（`python tests/test_fw_pure.py`）共 **66 用例**（1.0.5 新增 7 个配网契约用例，1.0.6 新增 16 个运行时纪律行为/契约用例）：校验和/计数器（含回绕、低 4 位保留）、`fwDasTransform` 的序列/窗口/ISA 独立/只加一次 counter、新鲜度 24/25/26 ms 与 uint32 时钟回绕、AP/NOA 门控、能力 fail-closed、TX 门控的 ECHO/REPLAY 分类与冷却期、fail-closed 判定顺序、以及 C 头契约检查（常量、纯函数存在、`fwDasTransform` 先 counter 后 checksum、`fwTxBlockReason` 拦截顺序）、1.0.4 新增的门控开关独立性与刹车新鲜度、1.0.5 新增的配网契约检查、1.0.6 新增的排空预算边界/心跳超时/睡车与僵死判定的边界与 uint32 回绕行为，以及「固件真的用上批量排空 / alerts / 独立监督任务」的源码契约检查）。本机无 host C++ 编译器，故采用「Python 参考实现 + 头文件源码契约」双保险；C 头语法由 arduino-cli 编译覆盖。
 
 ### 1.0.3 时的未做项（1.0.4 处理情况见 §零之四）
 
@@ -138,6 +138,40 @@
 
 ---
 
+## 零之六、1.0.6 运行时纪律（对照 T2 `can_runtime.h`）
+
+上游基准仍是 `06066060606060/t2can-universal-unlock` v3.30.3 的 `can_runtime.h` / `can_core.h`。本轮不新增任何帧功能，只补 **P0 三项运行时纪律差距**：RX 排空、告警事件驱动、独立监督。保留 1.0.3 起「唯一 TX 出口 + 纯函数门控」的收敛优势，不引入 profile 机 / 三路驱动 / BLE / LAB。
+
+| 项 | 1.0.5 现状 | 1.0.6 处理 | 上游依据 |
+|---|---|---|---|
+| **RX 批量排空** | `rx_queue_len=32`，`canTask` 每轮只 `twai_receive(2ms)` 收一帧；`RX_QUEUE_HIGH_WATER=24` 只记数 | `RX_QUEUE_LEN=128`；每轮先阻塞 2 ms 拿首帧，再 `twai_receive(&f, 0)` 非阻塞连排，`fwDrainAllowed(drained, RX_DRAIN_BUDGET=32)` 有界；**同批帧共用「批次起点」`batchRxMs`** 作保守 `rx_ms`；`rt.rxDrainMax` 记录单轮峰值 | T2 `can_runtime.h:627` `while (rxBudget < TWAI_RX_DRAIN_BUDGET ...)`，`vehicle_logic.h:1401` `TWAI_RX_DRAIN_BUDGET=64`；T2 `rx_queue_len=256` |
+| **alerts 事件驱动** | `alerts_enabled` 只开 BUS_OFF/ERR_PASS，全代码无 `twai_read_alerts()`；靠 500 ms 一次 `twai_get_status_info()` 轮询做 BUS-OFF 恢复 | 每轮**先** `twaiHandleAlerts()` 再收帧；告警集合 `TX_FAILED / ERR_PASS / BUS_ERROR / BUS_OFF / RX_DATA / RX_QUEUE_FULL`（对齐 T2 `can_runtime.h` 的 `alerts_to_enable`），每轮最多读 `ALERT_DRAIN_BUDGET=16` 条；BUS-OFF 立即 `clear_transmit_queue` + `initiate_recovery` + `linkEpochBump()`；`rt.rxQueueFull / txAlertFail / busErrAlerts / busOffRecover` 计数 | T2 `[CAN B] TWAI alerts configured` 与 `canTwaiHandleAlerts()`「Drain completion/error alerts before the potentially busy RX batch」 |
+| **独立监督任务** | deadman 以「连续 8 s 无非自发帧」直接降级，Tesla 正常休眠被误判为故障；无独立任务心跳 | 新增 `canSupervisorTask`（core 0，优先级 3，栈 4096，周期 `SUP_TICK_MS=100`）；`canTask` 每轮打 `gCanHeartbeatMs`；纯函数 `fwSupervisorState()` 用 `fwFresh(now, rt.stockRxMs, LINK_LIVE_MS)` + **`SUP_HEARTBEAT_TIMEOUT_MS=3000`** + **`SUP_SLEEP_QUIET_MS=5000`** 分出 `ACTIVE / SLEEP / WEDGED`；睡车只记 `sleepEpisodes` 并被动等待，僵死才 `gSupRestartReq` 请求重装 + `runtimeDegrade()`；真僵死由 TWDT 5 s 兜底复位 | T2 `canSupervisorTask`（`can_runtime.h:1276`）、`RECOVERY_TASK_HEARTBEAT_TIMEOUT_MS=3000`、`RECOVERY_BUS_FRESH_MS=3000`、`RECOVERY_SLEEP_QUIET_MS=5000`（`can_core.h:760`） |
+
+### 判定顺序与时序
+
+`fwSupervisorState()` 的优先级即 fail-safe 优先级：**心跳超时 → WEDGED**（即使总线有帧）→ 总线新鲜 → ACTIVE（唤醒）→ 从未建立有效会话 → ACTIVE（不误判睡车）→ 已睡 → SLEEP → 安静超过 quietMs → SLEEP → 否则 ACTIVE。`fwHeartbeatTimedOut()` 与 `fwSupervisorState()` 全部走 uint32 回绕安全减法，单测覆盖边界与回绕。
+
+`canTask` 每轮顺序：`esp_task_wdt_reset()` → 打心跳 → `cfgSync()` → `twaiHandleAlerts()` → RX 批量排空（每帧 `canHandleFrame(f, batchRxMs)` 仍过 `fwTxBlockReason()`）→ 驱动重装 / `gSupRestartReq` / 模式切换 → 1 s 统计 → 500 ms 错误计数降级 → `nrTick()`。原 500 ms 健康检查里的 BUS-OFF / STOPPED / 队列水位全部移到 alerts 路径。
+
+### 时间戳的诚实边界
+
+TWAI API 不提供「入队时刻」时间戳，1.0.5 的 `rxMs = millis()` 是**出队时刻**，队列积压时无法反映真实排队延迟。1.0.6 让同批帧共用批次起点作保守估计，并用 `RX_DRAIN_BUDGET=32` 把批量处理压在一轮内；`RX_QUEUE_LEN=128` × 帧间隔决定最坏排队延迟，仍由 `TX_FRESH_MS=25` 与 `ECHO_TTL_MS=250` 约束。**若要严格拒绝排队过期帧，需硬件时间戳或 RX 队列入队打点，本版未做。**
+
+### 可观测与单测
+
+`stateJson()` 新增 `sup_state / rx_drain_max / rx_queue_full / tx_alert_fail / bus_err_alerts / bus_off_recover / sup_hb_timeouts / sleep_episodes`；网页「安全门控」卡片新增「链路监督 / 排空峰值 / 告警」三个 chip（悬停看休眠次数、心跳超时、BUS-OFF 恢复、RX 满 / TX 失败 / 总线错明细）。
+
+`tests/test_fw_pure.py` 从 50 扩到 **66 用例**：`TestRuntime106Behaviour`（9 个：排空预算边界与任意预算有界性、心跳 2999/3000 ms、`hb_ms=0` 与 uint32 回绕、僵死最高优先级、总线唤醒、未建会话不判睡车、安静阈值边界、睡车粘滞）与 `TestRuntime106Contract`（7 个：纯函数优先顺序、无 `DEADMAN_IDLE_MS`、批量排空取代单帧、alerts 事件驱动、独立监督任务、`stateJson` 字段、网页 chip 与版本文案）。
+
+### 1.0.6 仍未做
+
+- T2 的 2 ms 等待 / 150 ms 静默 / 340 ms 硬截止多段时序屏障、`canTxBarrier` 的 freshMask / epoch 语义与紧急 flush（本版 `canSend()` 仍是 5/15/30 ms 有界重试 + `gLinkEpoch` 作废）。
+- 硬件入队时间戳 / 真正的 stale-drain 拒绝；blackbox、`loop_health` 阶段打点、抓包流、OTA 回滚确认。
+- `0x3FD` / `0x3F8` / `0x331` 的 counter/CRC、`0x318` / `0x145` / `0x39D` 位布局仍未经实车抓包确认——这项不消掉，多段屏障的调参就是盲调。
+
+---
+
 ## 一、按源码核对后的帧与位
 
 | 功能 | 帧 | 读 / 写 | T2 源码依据 | 本固件 |
@@ -172,11 +206,11 @@
 | 文件 | 作用 |
 |---|---|
 | `atom-chassis-fw.ino` | setup/loop、G39 按键状态机、SK6812 灯效、WiFi AP 开关、NVS 落盘调度 |
-| `config.h` | 引脚、窗口阈值、版本号（`1.0.5-chassis`）、默认 热点密码/热点名称 |
+| `config.h` | 引脚、窗口阈值、版本号（`1.0.6-chassis`）、默认 热点密码/热点名称、1.0.6 RX/alert/监督常量 |
 | `can_link.h` | TWAI 500 kbps、LISTEN_ONLY/NORMAL 切换、发送封装（重试/清队列/链路代次）、一次性回显过滤、总线在线判定、BUS-OFF 恢复 |
 | `features.h` | 0x331/0x3FD/0x3F8/0x399/0x118 处理、AP/NOA 门控、失败标志、Snooze |
 | `settings.cpp/.h` | 配置结构、NVS、运行统计、事件日志（8 条环形） |
-| `web.h` + `web_ui.h` | WebServer：`/`、`/api/state`、`/api/set`、`/api/action`；页面 gzip 后约 11.8 KB 存 PROGMEM（1.0.5） |
+| `web.h` + `web_ui.h` | WebServer：`/`、`/api/state`、`/api/set`、`/api/action`；页面 gzip 后约 12.3 KB 存 PROGMEM（1.0.6） |
 | `web/shell.html` + `tools/web_app.js` + `tools/build_web.py` | 页面骨架、真实前端 JS、合成并 gzip 成 `web/index.html` 与 `web_ui.h` |
 
 ### 保留的简化（与 T2 不完全一致，属有意裁减）
@@ -240,17 +274,18 @@
 
 ---
 
-## 四、编译信息（1.0.5）
+## 四、编译信息（1.0.6）
 
 | 项 | 值 |
 |---|---|
 | 工具链 | Arduino-ESP32 core **2.0.17** + arduino-cli 1.6.1，FQBN `esp32:esp32:m5stack-atom`，`--warnings default` 零警告 |
 | 依赖库 | Adafruit NeoPixel 1.16.0（仅此一项） |
-| 程序空间 | 810 581 B（**61%**） |
-| 全局 RAM | 47 328 B（**14%**） |
-| 应用 bin | `firmware/atom-chassis-fw-1.0.5.bin`，817 152 B，烧 `0x10000` |
-| 合并 bin | `firmware/atom-chassis-fw-1.0.5-merged.bin`，882 688 B，烧 `0x0`（推荐） |
-| SHA-256 | app `f67147381f037471e16321d1fe2f4ae948d7195c91e81f2668e5c884fe8dba46`<br>merged `3bd1933a896af1122c91a46a245355e4d74455275ae8e644339e97d94b8323b2` |
+| 程序空间 | 812 997 B（**62%**） |
+| 全局 RAM | 47 376 B（**14%**） |
+| 任务 | `canTask`（core 0，优先级 5，栈 8192）+ `canSupervisorTask`（core 0，优先级 3，栈 4096）；loop / Web 在 core 1 |
+| 应用 bin | `firmware/atom-chassis-fw-1.0.6.bin`，819 568 B，烧 `0x10000` |
+| 合并 bin | `firmware/atom-chassis-fw-1.0.6-merged.bin`，885 104 B，烧 `0x0`（推荐） |
+| SHA-256 | app `e40c140be782e419dabb40c94c425fc7c40f95a6ad25a9af8725828e5b38fcbb`<br>merged `aa409e2bf8d4f4fd84c96ae8022e1894f5e8daab54a6f0215f59b0fafe8b3094` |
 
 ---
 

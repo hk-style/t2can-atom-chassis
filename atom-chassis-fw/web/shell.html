@@ -150,7 +150,7 @@ footer b{color:var(--tx2);font-weight:600}
       <span class="dot" id="dot"></span>
       <div>
         <div class="t1">ATOM · Chassis CAN</div>
-        <div class="t2" id="subline">X179 13/14 · 500 kbps · fw 1.0.5-chassis</div>
+        <div class="t2" id="subline">X179 13/14 · 500 kbps · fw 1.0.6-chassis</div>
       </div>
     </div>
     <span class="pill" id="pillMode">LISTEN ONLY</span>
@@ -373,8 +373,11 @@ footer b{color:var(--tx2);font-weight:600}
       <span class="chip" id="secQueue">RX 积压 <b>0</b></span>
       <span class="chip" id="secFail">安装失败 <b>0</b></span>
       <span class="chip" id="secDead">deadman <b>0</b></span>
+      <span class="chip" id="secSup">链路监督 <b>—</b></span>
+      <span class="chip" id="secDrain">排空峰值 <b>0</b></span>
+      <span class="chip" id="secAlerts">告警 <b>0</b></span>
     </div>
-    <p class="note" id="secNote">发送前统一检查：驱动就绪（硬件底线，不可关）、3 s bus-awake、ECHO 帧 25 ms 新鲜度、0x145 刹车互锁（250 ms 新鲜度）、0x318 管理性保持与 3 s 冷却；任一不满足即丢弃并计入拦截原因（悬停「拦截」看明细）。可在下方「门控设置」里逐闸开关。连续 8 s 无非自发帧或错误计数超阈值，自动退回 LISTEN_ONLY。</p>
+    <p class="note" id="secNote">发送前统一检查：驱动就绪（硬件底线，不可关）、3 s bus-awake、ECHO 帧 25 ms 新鲜度、0x145 刹车互锁（250 ms 新鲜度）、0x318 管理性保持与 3 s 冷却；任一不满足即丢弃并计入拦截原因（悬停「拦截」看明细）。可在下方「门控设置」里逐闸开关。1.0.6 起由独立监督任务区分车辆正常休眠与 CAN 任务僵死：休眠只被动等待不降级，僵死（心跳 3 s 超时）才重装驱动并退回 LISTEN_ONLY；错误计数超阈值仍自动降级。</p>
   </section>
 
 
@@ -470,7 +473,8 @@ footer b{color:var(--tx2);font-weight:600}
     <b>非本路功能已裁掉</b>：自动打灯变道、Pedal Map / AP Drive Profile、电池预热、AP 右滚、Service Mode、Country / Map 伪装、0x293、0x25D，以及 0x370 扭矩 Nag / 0x257 车速 / 0x129 转向 —— 这些都在 Body / Party，Chassis 单路不收也不发。<br>
     <b>固件</b>：ATOM Lite + Atomic CAN Base（CA-IS3050G）单路 Chassis 500 kbps；本页由设备 192.168.4.1 提供，数据来自 <span style="font-family:var(--mono)">/api/state</span>，操作走 <span style="font-family:var(--mono)">/api/set</span> 与 <span style="font-family:var(--mono)">/api/action</span>（均需 POST + CSRF）。<br>
     <b>1.0.3 安全层</b>：统一 TX 门控、驱动失败重装、任务看门狗、deadman 自动降级、配置快照、Web 写口收紧；host 侧纯函数单测见 <span style="font-family:var(--mono)">tests/test_fw_pure.py</span>。<br>
-    <b>1.0.5 配网</b>：热点密码统一默认 1234578、热点名称可改，两者均存 NVS 并可在网页保存，下次开 AP 生效。
+    <b>1.0.5 配网</b>：热点密码统一默认 1234578、热点名称可改，两者均存 NVS 并可在网页保存，下次开 AP 生效。<br>
+    <b>1.0.6 运行时</b>：RX 带预算批量排空、TWAI alerts 事件驱动、独立监督任务区分车辆休眠与 CAN 任务僵死；纯函数单测同步扩充。
   </footer>
 
 </main>

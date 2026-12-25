@@ -1,7 +1,7 @@
-# 基本操作指南（1.0.5-chassis）
+# 基本操作指南（1.0.6-chassis）
 
 面向：一块 **ATOM Lite + Atomic CAN Base**，接在 **老款 Model 3/Y 的 X179 13/14（Chassis CAN）**。
-顺序：烧录 → 台架听帧 → 上车 → 按键/灯/网页 → 排错。相比 1.0.0：删除 0x370 扭矩 Nag 与 0x257/0x129 遥测，修正 0x399 TSL9/ISA（计数+校验+12 s 窗口），补 AP/NOA 门控、总线在线判定、发送重试与 NVS 限写；**1.0.3 补统一 TX 门控、看门狗/deadman、驱动失败重装、配置快照、Web CSRF；1.0.4 再做语义纠偏、0x145 刹车互锁、门控开关与补发参数对齐；1.0.5 统一默认 热点密码 `1234578`、热点名称可改，并修正门控开关落盘**。细节见 `docs/firmware-notes.md`。
+顺序：烧录 → 台架听帧 → 上车 → 按键/灯/网页 → 排错。相比 1.0.0：删除 0x370 扭矩 Nag 与 0x257/0x129 遥测，修正 0x399 TSL9/ISA（计数+校验+12 s 窗口），补 AP/NOA 门控、总线在线判定、发送重试与 NVS 限写；**1.0.3 补统一 TX 门控、看门狗/deadman、驱动失败重装、配置快照、Web CSRF；1.0.4 再做语义纠偏、0x145 刹车互锁、门控开关与补发参数对齐；1.0.5 统一默认 热点密码 `1234578`、热点名称可改，并修正门控开关落盘；1.0.6 补 RX 批量排空、alerts 事件驱动与独立监督任务（区分车辆休眠与任务僵死）**。细节见 `docs/firmware-notes.md`。
 
 ---
 
@@ -9,20 +9,20 @@
 
 | 文件 | 烧录地址 | 说明 |
 |---|---|---|
-| `firmware/atom-chassis-fw-1.0.5-merged.bin` | **0x0** | 含 bootloader + 分区表 + 应用，整片覆盖，推荐 |
-| `firmware/atom-chassis-fw-1.0.5.bin` | 0x10000 | 只替换应用 |
+| `firmware/atom-chassis-fw-1.0.6-merged.bin` | **0x0** | 含 bootloader + 分区表 + 应用，整片覆盖，推荐 |
+| `firmware/atom-chassis-fw-1.0.6.bin` | 0x10000 | 只替换应用 |
 
 ```bash
 # 方式 A：esptool（推荐）
-esptool --chip esp32 --port COM3 --baud 1500000 write_flash -z 0x0 atom-chassis-fw-1.0.5-merged.bin
+esptool --chip esp32 --port COM3 --baud 1500000 write_flash -z 0x0 atom-chassis-fw-1.0.6-merged.bin
 
 # 方式 B：arduino-cli（用 build/ 目录里已有产物）
 arduino-cli upload -p COM3 --fqbn esp32:esp32:m5stack-atom --input-dir build atom-chassis-fw
 ```
 
-- 串口监视 **115200**，启动应打印 `boot 1.0.5-chassis · Chassis 500k · inject=0`，紧接着 `上电恒 LISTEN_ONLY；…`、`WiFi 恒关；热点 ATOM-CHASSIS` 与 `热点密码 1234578（默认 1234578）`（日志在 loop 输出，每轮最多 2 条，不阻塞 CAN）。
+- 串口监视 **115200**，启动应打印 `boot 1.0.6-chassis · Chassis 500k · inject=0`，紧接着 `上电恒 LISTEN_ONLY；…`、`WiFi 恒关；热点 ATOM-CHASSIS` 与 `热点密码 1234578（默认 1234578）`（日志在 loop 输出，每轮最多 2 条，不阻塞 CAN）。
 - 烧录用 USB 桥自动复位，**不需要按键**；连不上就拔插 USB 或把 `--baud` 降到 460800。
-- 从旧版升级：直接烧 `-merged.bin` 到 0x0 即可；旧 NVS 里的 `nag` 等键不再读取，开关按原值保留（`tsl9w` 默认开、`tsl9v` 默认关）。1.0.4 新增 5 个门控键（`gen`/`gbus`/`gfr`/`gbrk`/`gadm`），旧 NVS 无这些键时一律按**默认全开**处理。**1.0.5 配网迁移**：新增 `apssid`（热点名称）与 `apv`（迁移标记）；从 1.0.3/1.0.4 升级后首次上电，旧的随机 `apkey` 会被重置为统一默认密码 **`1234578`**、热点 **`ATOM-CHASSIS`**，请以串口日志为准重新连接。之后在网页改过的密码带 `apv=5`，升级不会再被覆盖。
+- 从旧版升级：直接烧 `-merged.bin` 到 0x0 即可；旧 NVS 里的 `nag` 等键不再读取，开关按原值保留（`tsl9w` 默认开、`tsl9v` 默认关）。1.0.4 新增 5 个门控键（`gen`/`gbus`/`gfr`/`gbrk`/`gadm`），旧 NVS 无这些键时一律按**默认全开**处理。**1.0.5 配网迁移**：新增 `apssid`（热点名称）与 `apv`（迁移标记）；从 1.0.3/1.0.4 升级后首次上电，旧的随机 `apkey` 会被重置为统一默认密码 **`1234578`**、热点 **`ATOM-CHASSIS`**，请以串口日志为准重新连接。之后在网页改过的密码带 `apv=5`，升级不会再被覆盖。**1.0.6 不新增 NVS 键**，从 1.0.5 升级直接烧 `-merged.bin` 到 0x0 即可，所有开关与配网参数原样保留；变化全在运行时（RX 批量排空、alerts、独立监督任务）。
 - **正面键 G39 仅输入，侧面键是 EN 硬件复位**（不可编程）。
 
 ---
@@ -31,7 +31,7 @@ arduino-cli upload -p COM3 --fqbn esp32:esp32:m5stack-atom --input-dir build ato
 
 - **WiFi 恒关**（不保存，上电需要长按 G39 才开）。
 - **每次上电一律先 LISTEN_ONLY**：出厂/恢复默认后需短按 G39 或网页显式开启；已有 NVS 保存过 `inject=true` 的设备会等总线稳定观察 **2 s** 后自动武装 NORMAL（日志 `总线稳定 2 s → 自动武装 NORMAL`）。
-- **deadman**：NORMAL 下连续 8 s 无非自发帧或错误计数持续 >96，自动退回 LISTEN_ONLY 并把 `inject` 落回 NVS；网页「安全门控」卡的 `deadman` 计数可见。
+- **链路监督（1.0.6 起）**：独立 `canSupervisorTask` 每 100 ms 判定一次；车辆正常休眠（曾建立会话后总线安静 5 s）→ 只被动等待，**不降级、不重装驱动**，网页「链路监督」显示「休眠等待」；CAN 任务心跳 3 s 超时判为僵死 → 请求重装驱动并 deadman 降级（真僵死由 TWDT 5 s 兜底复位）；错误计数持续 >96 仍自动退回 LISTEN_ONLY 并把 `inject` 落回 NVS。
 - 其余功能默认关；`TSL9 仅前 12 s 窗口` 默认开（`tsl9w=true`），`V8.2 序列` 默认关。
 - 上电前 1.5 s 不处理帧；3 s 内不响应按键；红灯常亮为待机正常态。
 
@@ -100,12 +100,13 @@ arduino-cli upload -p COM3 --fqbn esp32:esp32:m5stack-atom --input-dir build ato
    - 跑满 12 s 后（默认窗口开）不再改写；把 windows 开关关掉后恢复每帧改写；切 V8.2 后只有 handsOn==4 才改。
 4. **0x3FD mux1（AP 门控）**：对端同时发 `0x3FD`（`data[0]=0x01` mux1，全 0）与 `0x399`。开 R79 后抓包应见 `byte2 bit3`（bit19）清 0、`byte5 bit7`（bit47）置 1；把 `0x399` 停掉 >1.5 s 后再看：**mux1 回显应停止**（证明 AP 门控生效）。`0x3FD mux0`（`data[0]=0x00`）的 bit38/39 同理。
 5. **0x3F8**：开 ULC STD 后 `byte6` bit4–5 = 0；开 AGGR = 1；关 `0x399` 后不再改。
-6. **断线/短路**：拔 CANL 只留 CANH，应出现 `CAN BUS-OFF → 自动恢复` 日志；恢复接线后计数继续增长且不重启。
+6. **断线/短路**：拔 CANL 只留 CANH，应出现 `CAN BUS-OFF（alert）→ 自动恢复` 日志（1.0.6 起由 alerts 事件驱动，不再等 500 ms 轮询）；恢复接线后计数继续增长且不重启。
 7. **NVS 限写**：同一上电周期内改变 `0x331` 的其它字节，不应出现反复写入的卡顿（每上电最多 1 次）。
 8. **WiFi 与安全层**：长按开/关、重启后确认 WiFi 回关；确认「热点密码」显示当前值（默认 `1234578`），改一次密码和热点名称并确认保存提示，重开 AP 后用新参数能连上；点一次“恢复默认设置”确认回到 `inject=off`（LISTEN_ONLY）其余关、密码与热点名称回到默认值。
 9. **TX 门控（1.0.4）**：在发 0x399/0x3FD 的同时发 `0x318`（`byte6 bits0-1` 非零）→ 「管理性保持」变「保持中」、`tx` 归零、`拦截` 增长（悬停看 `admin`）；停帧并等 3 s 冷却后恢复。再发 8 字节 `0x145`（`byte3 bits5-6` = 2 表示踩刹车）→ 「刹车互锁」变「阻塞」、`brake` 拦截增长；改成 1 且 250 ms 内持续刷新则放行，停发 250 ms 后应保持 fail-closed。
-11. **门控开关**：在「门控设置」里关 `gate_enable`（总闸）→ `tx` 归零、`disabled` 拦截增长；只关 `gate_brake` 再复现上面 0x145 踩刹车 → 应恢复发送；关 `gate_bus` 后拔掉对端 CAN 仍能发帧（**仅台架**）。逐项确认后把 5 个开关全部恢复全开。
-10. **deadman**：开启注入后拔掉对端 CAN（保持 NORMAL），8 s 内应出现 `deadman：连续 8 s 无非自发帧 → 自动退回 LISTEN_ONLY` 日志，网页驱动态回到 LISTEN_ONLY、`deadman` +1。
+10. **门控开关**：在「门控设置」里关 `gate_enable`（总闸）→ `tx` 归零、`disabled` 拦截增长；只关 `gate_brake` 再复现上面 0x145 踩刹车 → 应恢复发送；关 `gate_bus` 后拔掉对端 CAN 仍能发帧（**仅台架**）。逐项确认后把 5 个开关全部恢复全开。
+11. **链路监督与 deadman（1.0.6）**：开启注入并跑出有效会话后拔掉对端 CAN → 约 5 s 出现 `[CAN SUP] 车辆 CAN 休眠 → 被动等待（不降级）`，网页「链路监督」变「休眠等待」，驱动态保持 NORMAL、`deadman` 不涨；重新接上 → `[CAN SUP] 总线恢复 → 唤醒`、回到「活跃」。另用持续错误帧把错误计数推过 96 → 应出现 `deadman：错误计数持续超阈值 → 自动退回 LISTEN_ONLY`，网页驱动态回 LISTEN_ONLY、`deadman` +1。任务真僵死由 TWDT 5 s 复位兜底，台架不建议刻意触发。
+12. **批量排空 / alerts**：连续灌入高帧率流量，网页「排空峰值」应 >1 且不超过 32；`告警` chip 悬停可看 RX 满 / TX 失败 / 总线错 / BUS-OFF 恢复计数。
 
 ---
 

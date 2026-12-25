@@ -23,6 +23,9 @@
 //   默认 热点密码统一 1234578（去掉 1.0.3 起的随机生成）、热点名称可改并存 NVS
 //   网页文案统一「热点密码」；密码/SSID 输入做可打印字符校验，防止破坏 stateJson
 //   修正 settingsEqual 漏掉门控 5 键导致开关改动不落盘的问题
+// 1.0.6（对照 T2 can_runtime.h 的运行时纪律）：
+//   RX 带预算批量排空（队列 128 / 每轮上限 32），TWAI alerts 事件驱动取代 500 ms 轮询
+//   独立 canSupervisorTask 区分「Tesla 正常休眠」与「CAN 任务僵死」：睡车不降级、僵死才重装
 //
 // 交互：
 //   G39 短按  → 切换 CAN 注入（写入 NVS）
@@ -194,6 +197,8 @@ void setup() {
   gAutoArmPending = cfg.inject;
   twaiBegin(false);
   xTaskCreatePinnedToCore(canTask, "can", 8192, nullptr, 5, nullptr, 0);
+  // 1.0.6：独立监督任务（同 core 0、更低优先级），不受 CAN 任务卡顿影响
+  xTaskCreatePinnedToCore(canSupervisorTask, "canSup", 4096, nullptr, 3, nullptr, 0);
 
   if (cfg.tlssc_restore && cfg.no_reboot) nrArmWindow(gBootMs, CAN_BOOT_SETTLE_MS + 500);
   if (cfg.ulc_snooze) snoozeArm(gBootMs);

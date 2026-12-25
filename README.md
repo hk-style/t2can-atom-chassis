@@ -2,7 +2,7 @@
 
 把 [t2can-universal-unlock](https://github.com/06066060606060/t2can-universal-unlock) 的 **Chassis 单路 CAN** 功能 + [t2can-no-reboot](https://github.com/baicyber/t2can-no-reboot) 的 0x331 补发，精简移植到 **M5Stack ATOM Lite (ESP32-PICO-D4) + Atomic CAN Base (CA-IS3050G)**，只接 **X179 的 13/14 脚（Chassis CAN，老款 Model 3/Y SOP6–SOP9）**。
 
-> 当前版本 **1.0.5-chassis**：1.0.1 修正 0x399 TSL9/ISA 计数+校验+12 s 窗口；1.0.2 加默认 `LISTEN_ONLY`、有界重试、bus-awake、能力侦听、串口异步；1.0.3 补统一 TX 门控、驱动失败重装、看门狗 + deadman、配置快照、Web CSRF；1.0.4 对照 T2CAN Universal v3.30.3 做语义纠偏、加 0x145 刹车互锁与门控开关（总闸/bus/fresh/brake/admin，默认全开，存 NVS）、对齐 `tlssc_replay` 补发参数；**1.0.5 统一默认 热点密码 `1234578`、热点名称可改，两者存 NVS 并可在网页保存**。变更明细见 [docs/firmware-notes.md](docs/firmware-notes.md)。
+> 当前版本 **1.0.6-chassis**：1.0.1 修正 0x399 TSL9/ISA 计数+校验+12 s 窗口；1.0.2 加默认 `LISTEN_ONLY`、有界重试、bus-awake、能力侦听、串口异步；1.0.3 补统一 TX 门控、驱动失败重装、看门狗 + deadman、配置快照、Web CSRF；1.0.4 对照 T2CAN Universal v3.30.3 做语义纠偏、加 0x145 刹车互锁与门控开关（总闸/bus/fresh/brake/admin，默认全开，存 NVS）、对齐 `tlssc_replay` 补发参数；1.0.5 统一默认 热点密码 `1234578`、热点名称可改，两者存 NVS 并可在网页保存；**1.0.6 对照 T2 `can_runtime.h` 补运行时纪律：RX 带预算批量排空、TWAI alerts 事件驱动、独立监督任务区分车辆休眠与 CAN 任务僵死**。变更明细见 [docs/firmware-notes.md](docs/firmware-notes.md)。
 
 ## 功能（全部在 Chassis 单路内闭环）
 
@@ -33,16 +33,17 @@
 
 > **注意**：13/14 为 Chassis 仅适用于老款 3/Y（SOP6–SOP9）。新款 Y/YL 的 X179 13/14 为空位，Chassis 已移至 X177。
 
-## 安全性与稳定性（1.0.5）
+## 安全性与稳定性（1.0.6）
 
 - 所有发送收敛到 `canSend()`，先过 `fw_pure.h` 的 `fwTxBlockReason()`：总闸 → 驱动就绪（硬件底线）→ 3 s bus-awake → ECHO 帧 25 ms 新鲜度 → `0x145` 刹车互锁（250 ms）→ `0x318` 管理性保持与 3 s 冷却；拦截原因在网页「安全门控」卡片可见
 - **门控可配置**：网页「门控设置」卡片提供 `gate_enable`/`gate_bus`/`gate_fresh`/`gate_brake`/`gate_admin` 五个开关，默认全开并存 NVS；驱动就绪闸不提供开关（关了物理上也发不出去）
 - **1.0.4 语义纠偏**：`0x39B` 在 T2 Universal 中是 Legacy Body 上的 DAS_status 网关翻译路由（按车型 profile 选择），**不是 Autopark**，本固件只侦听不解析；`0x318` 只作通用「管理性保持」输入（字段来自 flipper，Universal 无车端 OTA 安装解析）
 - 每次上电一律 LISTEN_ONLY，若上次保存了注入开，等总线稳定观察 2 s 后才自动武装 NORMAL
-- 驱动安装失败每 1 s 重装；`esp_task_wdt` 任务看门狗；连续 8 s 无非自发帧或错误计数超阈值 → deadman 自动退回 LISTEN_ONLY
+- 驱动安装失败每 1 s 重装；`esp_task_wdt` 任务看门狗；错误计数持续 >96 → deadman 自动退回 LISTEN_ONLY
+- **1.0.6 运行时纪律**：RX 队列 128 + 每轮最多排空 32 帧（`fwDrainAllowed` 有界，同批共用保守 `rx_ms`）；`twai_read_alerts` 事件驱动取代 500 ms 轮询，BUS-OFF 下一轮即恢复并作废在途 epoch；独立 `canSupervisorTask` 用 3 s 任务心跳区分「Tesla 正常休眠」（只被动等待、不降级）与「CAN 任务僵死」（重装驱动 + 降级，TWDT 5 s 兜底），网页「安全门控」卡可见监督状态、排空峰值与告警计数
 - `cfg` 快照化（loop 写、CAN 任务读 `gCanCfg`）；Web 仅 POST + Origin + CSRF token，重启/重置需确认 token；1.0.5 起 热点密码统一默认 `1234578`、热点名称可改
 - 1.0.5 顺手修：`settingsEqual()` 补上门控 5 键，避免只改开关时 dirty 被误判为"没变化"而不落盘；密码/SSID 输入限可打印 ASCII 且排除 `"` 与 `\`，防止破坏 `stateJson`
-- host 侧纯函数单测：`python tests/test_fw_pure.py`（**50 用例**，含 C 头契约检查与 1.0.5 配网契约检查）
+- host 侧纯函数单测：`python tests/test_fw_pure.py`（**66 用例**，含 C 头契约、1.0.5 配网契约与 1.0.6 运行时纪律的行为/契约检查）
 
 ## WiFi 配网（1.0.5）
 
@@ -66,14 +67,14 @@ arduino-cli compile --fqbn esp32:esp32:m5stack-atom --warnings all atom-chassis-
 
 | 文件 | 大小 | 烧录地址 |
 |---|---|---|
-| `firmware/atom-chassis-fw-1.0.5-merged.bin` | 882,688 B | `0x0`（推荐） |
-| `firmware/atom-chassis-fw-1.0.5.bin` | 817,152 B | `0x10000` |
+| `firmware/atom-chassis-fw-1.0.6-merged.bin` | 885,104 B | `0x0`（推荐） |
+| `firmware/atom-chassis-fw-1.0.6.bin` | 819,568 B | `0x10000` |
 
 ```bash
-esptool.py --chip esp32 --baud 460800 write_flash 0x0 firmware/atom-chassis-fw-1.0.5-merged.bin
+esptool.py --chip esp32 --baud 460800 write_flash 0x0 firmware/atom-chassis-fw-1.0.6-merged.bin
 ```
 
-占用：Flash 61%（810,581 B）、RAM 14%（47,328 B），零警告。SHA-256：app `f6714738…fe8dba46`、merged `3bd1933a…94b8323b2`。
+占用：Flash 62%（812,997 B）、RAM 14%（47,376 B），零警告。SHA-256：app `e40c140b…c38fcbb`、merged `aa409e2b…b3094`。
 
 ## 操作
 
@@ -97,8 +98,8 @@ atom-chassis-fw/        固件源码（Arduino 草图）
   web/shell.html        页面骨架
   web/index.html        合成后的页面
   tools/                build_web.py 与 web_app.js
-firmware/               预编译 bin（1.0.0 / 1.0.1 / 1.0.2 / 1.0.3 / 1.0.4 / 1.0.5）
-tests/                  host 纯函数单测（test_fw_pure.py，50 用例）
+firmware/               预编译 bin（1.0.0 / 1.0.1 / 1.0.2 / 1.0.3 / 1.0.4 / 1.0.5 / 1.0.6）
+tests/                  host 纯函数单测（test_fw_pure.py，66 用例）
 docs/                   核对说明、操作指南、接线图
 atom-chassis-webui.html 1.0.0 时期的网页原型（mock 数据，已过时）
 ```
@@ -108,7 +109,8 @@ atom-chassis-webui.html 1.0.0 时期的网页原型（mock 数据，已过时）
 - 0x399 在 Chassis B 是 T2 源码路由结论，仍建议上车前 listen-only 确认（网页“0x399 收帧”）
 - TSL9 是整帧克隆实现，未含 T2 的多级 TX 队列；R79 未做手动驾驶/Summon 暂停与多段重试
 - ULC Snooze 为 30 s 定时保持；TLSSC 未做高速/NOA 门控
-- 发送为 3 档有界重试（5/15/30 ms），非 T2 的 2 ms/150 ms/340 ms 多段时序屏障；无 OTA 升级、无抓包/blackbox、无登录鉴权（POST + Origin + CSRF + AP WPA2）
+- 发送为 3 档有界重试（5/15/30 ms），非 T2 的 2 ms/150 ms/340 ms 多段时序屏障与 `canTxBarrier` 的 freshMask/epoch 语义；无 OTA 升级、无抓包/blackbox、无登录鉴权（POST + Origin + CSRF + AP WPA2）
+- **1.0.6**：TWAI 不提供入队时间戳，同批帧共用「排空批次起点」作保守 `rx_ms`，最坏排队延迟由 `RX_DRAIN_BUDGET=32` 与 `TX_FRESH_MS=25` 共同约束；独立监督任务只观测与请求重装，不主动销毁/重建 CAN 任务，真僵死由 TWDT 5 s 兜底
 - `0x318` 管理性保持、`0x145` 刹车位布局与 `0x39D` IBST_status 均未经实车抓包确认（0x39D 只计数不参与阻塞）；`0x3FD` / `0x3F8` / `0x331` 是否有 counter/CRC 亦未确认；缺帧时对应门控不误触发（fail-closed）
 
 ## 致谢

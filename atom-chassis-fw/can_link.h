@@ -1,5 +1,6 @@
 // ─────────────────────────────────────────────────────────────
 // can_link.h — TWAI 驱动（单路 Chassis，500 kbps）、统一 TX 门控、自回显过滤
+//              1.0.6：RX 带预算批量排空 / TWAI alerts 事件驱动 / 独立 CAN 任务监督
 // ─────────────────────────────────────────────────────────────
 #pragma once
 #include <driver/twai.h>
@@ -29,6 +30,13 @@ static uint32_t gLastInstallMs = 0;
 // 1.0.3：deadman 降级（CAN 任务置标志，loop 侧落配置；此标志同时立即禁止一切发送）
 static volatile bool gForceDisarm = false;
 static volatile bool gDegradePending = false;
+
+// 1.0.6：CAN 任务存活监督（canTask 打心跳，独立 canSupervisorTask 判定）
+static volatile uint32_t gCanHeartbeatMs = 0;
+static volatile bool gSupSleeping = false;
+static volatile bool gSupEverActive = false;
+static volatile uint32_t gSupLastActiveMs = 0;
+static volatile bool gSupRestartReq = false;   // 僵死 → 请求 canTask 重装驱动
 
 // 1.0.4：TX 门控输入（仅 CAN 任务写）
 // 0x318 管理性保持：字段定义来自 flipper，T2CAN Universal 中无对应解析，未经实车确认
@@ -139,9 +147,12 @@ static bool twaiBegin(bool normalMode) {
   twai_general_config_t g = TWAI_GENERAL_CONFIG_DEFAULT(
       (gpio_num_t)PIN_CAN_TX, (gpio_num_t)PIN_CAN_RX,
       normalMode ? TWAI_MODE_NORMAL : TWAI_MODE_LISTEN_ONLY);
-  g.rx_queue_len = 32;
+  g.rx_queue_len = RX_QUEUE_LEN;
   g.tx_queue_len = 8;
-  g.alerts_enabled = TWAI_ALERT_BUS_OFF | TWAI_ALERT_ERR_PASS;
+  // 1.0.6：与 T2 can_runtime.h 对齐的告警集合，事件驱动取代 500 ms 轮询
+  g.alerts_enabled = TWAI_ALERT_TX_FAILED | TWAI_ALERT_ERR_PASS |
+                     TWAI_ALERT_BUS_ERROR | TWAI_ALERT_BUS_OFF |
+                     TWAI_ALERT_RX_DATA | TWAI_ALERT_RX_QUEUE_FULL;
   twai_timing_config_t t = TWAI_TIMING_CONFIG_500KBITS();
   twai_filter_config_t f = TWAI_FILTER_CONFIG_ACCEPT_ALL();
   const esp_err_t inst = twai_driver_install(&g, &t, &f);
@@ -214,6 +225,67 @@ static void runtimeDegrade(const char *why) {
   logEvent(2, "deadman：%s → 自动退回 LISTEN_ONLY", why);
 }
 
+// ── 1.0.6：TWAI alerts 事件驱动 ──
+// 每轮先排告警再做 RX 批，把 TX_FAILED / RX_QUEUE_FULL / BUS_OFF 的观测延迟
+// 压在一个任务循环内（1.0.5 靠 500 ms 轮询 twai_get_status_info）。
+static void twaiHandleAlerts() {
+  uint32_t alerts = 0;
+  for (uint8_t i = 0; i < ALERT_DRAIN_BUDGET; i++) {
+    if (twai_read_alerts(&alerts, 0) != ESP_OK) break;
+    if (alerts & TWAI_ALERT_BUS_OFF) {
+      twai_clear_transmit_queue();
+      twai_initiate_recovery();
+      linkEpochBump();                     // 作废在途重试 / 回显指纹 / 刹车源
+      rt.busOffRecover++;
+      logEvent(2, "CAN BUS-OFF（alert）→ 自动恢复");
+    }
+    if (alerts & TWAI_ALERT_RX_QUEUE_FULL) rt.rxQueueFull++;
+    if (alerts & TWAI_ALERT_TX_FAILED)     rt.txAlertFail++;
+    if (alerts & TWAI_ALERT_BUS_ERROR)     rt.busErrAlerts++;
+  }
+  twai_status_info_t st;
+  if (twai_get_status_info(&st) == ESP_OK) {
+    rt.errCount = (uint32_t)st.rx_error_counter + (uint32_t)st.tx_error_counter;
+    if (st.msgs_to_rx >= RX_QUEUE_HIGH_WATER) rt.rxQueueHigh++;
+    if (st.state == TWAI_STATE_STOPPED) twai_start();
+  }
+}
+
+// ── 1.0.6：独立监督任务（core 0，低优先级）──
+// 仿 T2 canSupervisorTask：把「车正常休眠」和「CAN 任务僵死」分开。
+// 睡车只被动等待，不降级、不重装驱动；僵死才请求重装并退回 LISTEN_ONLY。
+// 若 canTask 真僵死到无法处理请求，由 TWDT（5 s）兜底复位。
+static void canSupervisorTask(void *) {
+  for (;;) {
+    const uint32_t now = millis();
+    const bool busFresh = fwFresh(now, rt.stockRxMs, LINK_LIVE_MS);
+    const bool hbDead = fwHeartbeatTimedOut(now, gCanHeartbeatMs, SUP_HEARTBEAT_TIMEOUT_MS);
+    const FwSupState st = fwSupervisorState(hbDead, busFresh,
+                                            gSupEverActive, gSupSleeping,
+                                            now, gSupLastActiveMs, SUP_SLEEP_QUIET_MS);
+    rt.supState = (uint8_t)st;
+
+    if (st == FW_SUP_WEDGED) {
+      rt.supHbTimeouts++;
+      gSupRestartReq = true;
+      gSupSleeping = false;
+      gCanHeartbeatMs = now;               // 恢复前不重复刷计数
+      runtimeDegrade("CAN 任务心跳超时 → 重装驱动");
+      logEvent(2, "[CAN SUP] 任务心跳超时 → 请求重装 CAN 子系统");
+    } else if (busFresh) {
+      if (gSupSleeping) logEvent(1, "[CAN SUP] 总线恢复 → 唤醒");
+      gSupSleeping = false;
+      gSupEverActive = true;
+      gSupLastActiveMs = now;
+    } else if (st == FW_SUP_SLEEP && !gSupSleeping) {
+      gSupSleeping = true;
+      rt.sleepEpisodes++;
+      logEvent(1, "[CAN SUP] 车辆 CAN 休眠 → 被动等待（不降级）");
+    }
+    vTaskDelay(pdMS_TO_TICKS(SUP_TICK_MS));
+  }
+}
+
 // ── CAN 任务（core 0） ──
 static void canTask(void *) {
   if (esp_task_wdt_add(NULL) == ESP_OK) logEvent(0, "任务看门狗已注册（%d s）", WDT_TIMEOUT_S);
@@ -225,17 +297,26 @@ static void canTask(void *) {
 
   for (;;) {
     esp_task_wdt_reset();
+    gCanHeartbeatMs = millis();   // 1.0.6：独立监督任务据此判定僵死
     cfgSync();   // 每轮把 loop 侧 cfg 同步到 CAN 任务快照
 
     if (gTwaiReady) {
+      twaiHandleAlerts();         // 1.0.6：先排告警，再做 RX 批
       twai_message_t f;
+      uint32_t drained = 0;
       if (twai_receive(&f, pdMS_TO_TICKS(2)) == ESP_OK) {
-        const uint32_t rxMs = millis();   // 每帧 rx_ms：自出队时刻起算
-        if (!f.rtr && !f.extd && f.data_length_code >= 1) {
-          rxAcc++;
-          rt.lastRxMs = rxMs;
-          canHandleFrame(f, rxMs);
-        }
+        // TWAI 不提供入队时间戳：同批帧共用「批次起点」作为保守 rx_ms
+        const uint32_t batchRxMs = millis();
+        do {
+          drained++;
+          if (!f.rtr && !f.extd && f.data_length_code >= 1) {
+            rxAcc++;
+            rt.lastRxMs = batchRxMs;
+            canHandleFrame(f, batchRxMs);
+          }
+        } while (fwDrainAllowed(drained, RX_DRAIN_BUDGET) &&
+                 twai_receive(&f, 0) == ESP_OK);
+        if (drained > rt.rxDrainMax) rt.rxDrainMax = drained;
       }
     } else {
       vTaskDelay(pdMS_TO_TICKS(10));
@@ -262,6 +343,14 @@ static void canTask(void *) {
       gBusStableSinceMs = 0;
     }
 
+    // 监督任务判定僵死 → 立即重装 CAN 子系统（TWDT 兜底见 canSupervisorTask 注释）
+    if (gSupRestartReq) {
+      gSupRestartReq = false;
+      twaiEnd();
+      twaiBegin(gWantNormal);
+      gDegradePending = false;
+    }
+
     // 模式切换重装：正常要求总线在线；deadman 降级允许离线立即退回
     if (gTwaiReady && gWantNormal != gTwaiNormal && (canLinkLive(now) || gDegradePending)) {
       twaiEnd();
@@ -279,27 +368,12 @@ static void canTask(void *) {
       lastSecMs = now;
     }
 
-    // 健康检查：错误计数 + 队列水位 + BUS-OFF 恢复 + deadman
+    // 1.0.6：错误计数 / 队列水位 / BUS-OFF 已由每轮 twaiHandleAlerts() 事件驱动；
+    // 此处只保留 500 ms 一次的错误计数降级（不再以「无帧时长」误判睡车）。
     if (gTwaiReady && (uint32_t)(now - lastHealthMs) >= 500u) {
       lastHealthMs = now;
-      twai_status_info_t st;
-      if (twai_get_status_info(&st) == ESP_OK) {
-        rt.errCount = (uint32_t)st.rx_error_counter + (uint32_t)st.tx_error_counter;
-        if (st.msgs_to_rx >= RX_QUEUE_HIGH_WATER) rt.rxQueueHigh++;
-        if (st.state == TWAI_STATE_BUS_OFF) {
-          twai_clear_transmit_queue();
-          twai_initiate_recovery();
-          linkEpochBump();                     // 作废在途重试 / 回显指纹 / 刹车源
-          logEvent(2, "CAN BUS-OFF → 自动恢复");
-        } else if (st.state == TWAI_STATE_STOPPED) {
-          twai_start();
-        }
-      }
-      if (gCanCfg.inject && gTwaiNormal) {
-        const bool idle = rt.stockRxMs == 0 ||
-                          (uint32_t)(now - rt.stockRxMs) >= DEADMAN_IDLE_MS;
-        if (idle) runtimeDegrade("连续 8 s 无非自发帧");
-        else if (rt.errCount > DEADMAN_ERR_LIMIT) runtimeDegrade("错误计数持续超阈值");
+      if (gCanCfg.inject && gTwaiNormal && rt.errCount > DEADMAN_ERR_LIMIT) {
+        runtimeDegrade("错误计数持续超阈值");
       }
     }
 

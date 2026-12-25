@@ -183,6 +183,23 @@
     $("secFail").innerHTML = "安装失败 <b>" + (S.install_fail || 0) + "</b>";
     $("secDead").className = "chip" + ((S.deadman_trips || 0) > 0 ? " warn" : "");
     $("secDead").innerHTML = "deadman <b>" + (S.deadman_trips || 0) + "</b>";
+    /* 1.0.6：链路监督 / 批量排空 / alerts 事件驱动 */
+    const sup = S.sup_state || 0;
+    const supTxt = sup === 1 ? "休眠等待" : sup === 2 ? "僵死重装" : "活跃";
+    $("secSup").className = "chip" + (sup === 2 ? " warn" : sup === 1 ? "" : " good");
+    $("secSup").innerHTML = "链路监督 <b>" + supTxt + "</b>";
+    $("secSup").title = "休眠次数=" + (S.sleep_episodes || 0) +
+      " · 心跳超时=" + (S.sup_hb_timeouts || 0) +
+      " · BUS-OFF 恢复=" + (S.bus_off_recover || 0);
+    $("secDrain").innerHTML = "排空峰值 <b>" + (S.rx_drain_max || 0) + "</b>";
+    $("secDrain").title = "每轮上限 32 帧 · RX 队列 128 · 同批共用保守 rx_ms";
+    const alerts = (S.rx_queue_full || 0) + (S.tx_alert_fail || 0) +
+                   (S.bus_err_alerts || 0) + (S.bus_off_recover || 0);
+    $("secAlerts").className = "chip" + (alerts > 0 ? " warn" : "");
+    $("secAlerts").innerHTML = "告警 <b>" + alerts + "</b>";
+    $("secAlerts").title = "RX 满=" + (S.rx_queue_full || 0) +
+      " · TX 失败=" + (S.tx_alert_fail || 0) + " · 总线错=" + (S.bus_err_alerts || 0) +
+      " · BUS-OFF=" + (S.bus_off_recover || 0);
     $("apPassTxt").textContent = S.ap_pass || "—";
     $("apSsidTxt").textContent = S.ap_ssid || "—";
 

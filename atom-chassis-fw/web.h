@@ -47,7 +47,7 @@ static String stateJson() {
   const uint32_t now = millis();
   char num[128];
   String s;
-  s.reserve(1100);
+  s.reserve(1400);
   s += '{';
   s += "\"fw\":\"" FW_VERSION "\",";
   s += "\"bus\":\"Chassis\",\"bitrate\":500,";
@@ -129,7 +129,16 @@ static String stateJson() {
   s += "\"rx_queue_high\":"; s += String((unsigned long)rt.rxQueueHigh); s += ',';
   s += "\"install_fail\":"; s += String((unsigned long)rt.installFail); s += ',';
   s += "\"deadman_trips\":"; s += String((unsigned long)rt.deadmanTrips); s += ',';
-  s += "\"seen318\":"; s += String((unsigned long)rt.seen318);
+  s += "\"seen318\":"; s += String((unsigned long)rt.seen318); s += ',';
+  // 1.0.6：批量排空 / alerts 事件驱动 / 独立监督任务
+  s += "\"sup_state\":"; s += String((unsigned)rt.supState); s += ',';
+  s += "\"rx_drain_max\":"; s += String((unsigned long)rt.rxDrainMax); s += ',';
+  s += "\"rx_queue_full\":"; s += String((unsigned long)rt.rxQueueFull); s += ',';
+  s += "\"tx_alert_fail\":"; s += String((unsigned long)rt.txAlertFail); s += ',';
+  s += "\"bus_err_alerts\":"; s += String((unsigned long)rt.busErrAlerts); s += ',';
+  s += "\"bus_off_recover\":"; s += String((unsigned long)rt.busOffRecover); s += ',';
+  s += "\"sup_hb_timeouts\":"; s += String((unsigned long)rt.supHbTimeouts); s += ',';
+  s += "\"sleep_episodes\":"; s += String((unsigned long)rt.sleepEpisodes);
 
   // 事件日志（最新在前）：临界区内只做一次 memcpy，String 拼接一律放到锁外
   EventLog snap[LOG_CAP];
