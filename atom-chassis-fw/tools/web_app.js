@@ -22,7 +22,7 @@
   }
 
   function setKey(k, v){
-    return post("/api/set", {k:k, v:String(v)}).then(poll);
+    return post("/api/set", {k:k, v:String(v)}).then(function(r){ poll(); return r; });
   }
 
   /* ── 开关（wifi 只能由 G39 长按切换，网页只读） ── */
@@ -71,11 +71,29 @@
     post("/api/action", {do:"factory", confirm:S.csrf});
   });
 
-  /* ── 1.0.3：AP 密码修改 ── */
+  /* ── 1.0.5：WiFi 密码 / 热点名称修改（存 NVS，下次开 AP 生效） ── */
+  const TXT_OK = /^[\x20-\x7E]+$/;   // 与固件 apTextValid 一致：可打印 ASCII，排除 " 与 \
+  function textValid(v){ return TXT_OK.test(v) && v.indexOf('"') < 0 && v.indexOf("\\") < 0; }
+
   $("btnApPass").addEventListener("click", function(){
     const v = $("apPassInput").value.trim();
-    if(v.length < 8 || v.length > 32){ $("apPassNote").textContent = "密码需 8–32 个字符"; return; }
-    setKey("ap_pass", v).then(function(){ $("apPassNote").textContent = "已保存，下次长按开 AP 生效"; });
+    if(v.length < 8 || v.length > 32 || !textValid(v)){
+      $("apPassNote").textContent = "WiFi 密码需 8–32 个可打印字符（不含引号/反斜杠）"; return;
+    }
+    setKey("ap_pass", v).then(function(r){
+      $("apPassNote").textContent = (r && r.ok) ? "已保存到 NVS，下次长按开 AP 生效，需重新连 WiFi"
+                                               : "保存失败：请检查输入或稍后重试";
+    });
+  });
+  $("btnApSsid").addEventListener("click", function(){
+    const v = $("apSsidInput").value.trim();
+    if(v.length < 1 || v.length > 32 || !textValid(v)){
+      $("apPassNote").textContent = "热点名称需 1–32 个可打印字符（不含引号/反斜杠）"; return;
+    }
+    setKey("ap_ssid", v).then(function(r){
+      $("apPassNote").textContent = (r && r.ok) ? "热点名称已保存到 NVS，下次长按开 AP 生效"
+                                               : "保存失败：请检查输入或稍后重试";
+    });
   });
 
   const LED_TXT = {
@@ -166,6 +184,7 @@
     $("secDead").className = "chip" + ((S.deadman_trips || 0) > 0 ? " warn" : "");
     $("secDead").innerHTML = "deadman <b>" + (S.deadman_trips || 0) + "</b>";
     $("apPassTxt").textContent = S.ap_pass || "—";
+    $("apSsidTxt").textContent = S.ap_ssid || "—";
 
     [["cap331","seen331","0x331"],["cap399","seen399","0x399"],["cap3fd","seen3fd","0x3FD"],
      ["cap3f8","seen3f8","0x3F8"],["cap118","seen118","0x118"],["cap145","seen145","0x145"],

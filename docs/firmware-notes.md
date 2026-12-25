@@ -1,4 +1,4 @@
-# 固件调整说明（1.0.4-chassis）
+# 固件调整说明（1.0.5-chassis）
 
 适用硬件：**M5Stack ATOM Lite（ESP32-PICO-D4）+ Atomic CAN Base（CA-IS3050G）**，只接一路 **Chassis CAN（X179 13/14，老款 Model 3/Y SOP6–SOP9）**，500 kbps。
 来源工程：`06066060606060/t2can-universal-unlock` v3.30.3（下称 T2）的 `can_runtime.h` / `vehicle_logic.h` / `can_core.h` / `*_pure.h`；`baicyber/t2can-no-reboot` 的补发思路；`hypery11/flipper-tesla-fsd` 仅作对照。
@@ -44,7 +44,7 @@
 | **统一 TX 准入** | 新增 `fw_pure.h` 纯函数头，`fwTxBlockReason()` 按 fail-closed 顺序判定：驱动就绪 → 3 s bus-awake → ECHO 帧 25 ms 新鲜度 → `0x318` OTA 安装 + 3 s 冷却 → `0x39B` 自动泊车 + 2 s 冷却。`canSend()` 成为唯一发送出口，带 `FwTxClass`（ECHO / REPLAY）；`nrTick()` 补发走 REPLAY 类，不受 25 ms 新鲜度限制但仍受其余门控。每帧由 `canTask` 在 `twai_receive` 出队时打 `rx_ms`，传给 `canHandleFrame(f, rxMs)`；拦截原因计入 `tx_block_*` 并在网页「安全门控」卡片显示 |
 | **驱动安装失败不再永久卡死** | `twaiBegin()` 返回 bool，失败时不声称 NORMAL、记 `install_fail` 并打 ERR 日志；`canTask` 每 1 s 重装一次。健康检查读 `msgs_to_rx`，达 `RX_QUEUE_HIGH_WATER` 记 `rx_queue_high` |
 | **任务看门狗 + deadman** | `esp_task_wdt_init(5, true)` + `esp_task_wdt_add(NULL)` + 每轮 `esp_task_wdt_reset()`；NORMAL 下连续 8 s 无非自发帧或错误计数持续 >96 时 `runtimeDegrade()` 立即静默并离线重装为 LISTEN_ONLY，由 loop 的 `serviceDeadman()` 把 `inject=false` 落到 NVS |
-| **Web 写口收紧** | `/api/set` 只保留 POST；`originOk()` 要求 `Origin` 必须存在且匹配；新增每次开 AP 随机生成的 CSRF token（`csrfMake()`），写操作必须回带 `t`；`/api/action` 的 reboot/factory 还需 `confirm` 二次回带 token；AP 密码首次上电随机生成（`apkey`）并可在网页「设备操作」修改 |
+| **Web 写口收紧** | `/api/set` 只保留 POST；`originOk()` 要求 `Origin` 必须存在且匹配；新增每次开 AP 随机生成的 CSRF token（`csrfMake()`），写操作必须回带 `t`；`/api/action` 的 reboot/factory 还需 `confirm` 二次回带 token；AP 密码首次上电随机生成（`apkey`，**1.0.5 起改为统一默认 `1234578`**，见 §零之五）并可在网页「设备操作」修改 |
 | **配置快照** | `cfg` 仅 loop 写，`cfgSync()` 在 `gCfgMux` 下拷到 `gCanCfg`，CAN 任务每轮同步且只读快照；`gTlsOwned` / `gSnoozeUntilMs` 改 `volatile`；`serviceFailFlag` / `serviceSnooze` 保持在 loop 侧读 `cfg` |
 | **临界区缩小** | `stateJson()` 在 `gLogMux` 内只做一次 `memcpy` 到栈上 `EventLog snap[8]`，`String` 拼接与 `snprintf` 全部移到锁外 |
 
@@ -63,13 +63,13 @@
 | 帧完整性 | 0x334/0x249/0x293/0x399/0x370 均 counter+CRC/加和 | 同 T2 | 同 | 仅 `0x399` 经 `fwDasTransform()` 重算 counter+校验；0x3FD/0x3F8/0x331 未做（未经抓包确认） |
 | 双核状态 | `t2can_core_state.h` 原子/快照 | 同 T2 | 双路独立 | `gCfgMux` + `gCanCfg` 快照 + volatile 单字段 |
 | 抓包 / 可观测 | USB 抓包 + 溢出计数 + `VALIDATION.md` / `test/` | 同 T2 + 研究抓取 | SD 卡抓包回放 | 8 条环形日志 + 能力侦听 + 门控拦截计数 + `rx_queue_high` |
-| 单测 | host 侧 70 Python / 38 C++ / 22 JS 套件 | 同 T2 | — | `tests/test_fw_pure.py`（1.0.3 时 32 用例 → 1.0.4 扩到 43 用例） |
+| 单测 | host 侧 70 Python / 38 C++ / 22 JS 套件 | 同 T2 | — | `tests/test_fw_pure.py`（1.0.3 时 32 用例 → 1.0.4 扩到 43 用例 → 1.0.5 扩到 50 用例） |
 
 > 注：评审建议的 `canTransmitAllowed()` 是**目标接口名**，T2 v3.30.3 源码里没有这个确切函数，对应的是散在各处的门控；本固件用 `fwTxBlockReason()` 统一实现等价判定。
 
 ### host 单测
 
-`tests/test_fw_pure.py`（`python tests/test_fw_pure.py`）共 **43 用例**：校验和/计数器（含回绕、低 4 位保留）、`fwDasTransform` 的序列/窗口/ISA 独立/只加一次 counter、新鲜度 24/25/26 ms 与 uint32 时钟回绕、AP/NOA 门控、能力 fail-closed、TX 门控的 ECHO/REPLAY 分类与冷却期、fail-closed 判定顺序、以及 C 头契约检查（常量、纯函数存在、`fwDasTransform` 先 counter 后 checksum、`fwTxBlockReason` 拦截顺序）、1.0.4 新增的门控开关独立性与刹车新鲜度）。本机无 host C++ 编译器，故采用「Python 参考实现 + 头文件源码契约」双保险；C 头语法由 arduino-cli 编译覆盖。
+`tests/test_fw_pure.py`（`python tests/test_fw_pure.py`）共 **50 用例**（1.0.5 新增 7 个配网契约用例）：校验和/计数器（含回绕、低 4 位保留）、`fwDasTransform` 的序列/窗口/ISA 独立/只加一次 counter、新鲜度 24/25/26 ms 与 uint32 时钟回绕、AP/NOA 门控、能力 fail-closed、TX 门控的 ECHO/REPLAY 分类与冷却期、fail-closed 判定顺序、以及 C 头契约检查（常量、纯函数存在、`fwDasTransform` 先 counter 后 checksum、`fwTxBlockReason` 拦截顺序）、1.0.4 新增的门控开关独立性与刹车新鲜度、1.0.5 新增的配网契约检查）。本机无 host C++ 编译器，故采用「Python 参考实现 + 头文件源码契约」双保险；C 头语法由 arduino-cli 编译覆盖。
 
 ### 1.0.3 时的未做项（1.0.4 处理情况见 §零之四）
 
@@ -118,6 +118,26 @@
 
 ---
 
+## 零之五、1.0.5 配网统一与门控落盘修正
+
+需求：默认 WiFi 密码统一、密码可网页修改保存、页面文案改为「WiFi 密码」、热点名称可改、版本号顺延。
+
+| 项 | 处理 |
+|---|---|
+| **统一默认密码** | 去掉 1.0.3 起的 `apPassRandom()` 随机生成；`config.h` 新增 `AP_PASS_DEFAULT "1234578"`、`WIFI_SSID_DEFAULT "ATOM-CHASSIS"`、`WIFI_SSID_MAX 32`；`apPassLoad()` 读不到有效 `apkey` 就落默认值 |
+| **旧版升级迁移** | 新增 NVS 标记 `apv`（uchar，值 5）。`apPassLoad()` 只在 `apv>=5` 时认可 `apkey`，因此从 1.0.3/1.0.4 升级首次上电会把旧随机密码重置为 `1234578`；用户后来自己改过的密码带 `apv=5`，不会被覆盖。恢复默认清 NVS 后同样回到默认 |
+| **热点名称可改** | 新增 `gApSsid` 与 `apSsidLoad()/apSsidSet()`，NVS 键 `apssid`（string，1–32 字符）；`toggleWifi()` 改用 `WiFi.softAP(gApSsid, gApPass)`；网页「设备操作」新增一行输入框 + 「修改」按钮，`/api/set` 新增 `k=ap_ssid`，`stateJson()` 新增 `ap_ssid` 字段 |
+| **网页文案** | 「AP 密码」统一改为「WiFi 密码」（页面显示当前值、默认值、8–32 字符说明）；新增「热点名称」行；「安全门控」卡片 hint 改为 `1.0.3 起 · 1.0.4 可配置`，消除同页版本号歧义 |
+| **保存可靠性** | 前端 `setKey()` 现在返回 `/api/set` 的结果，密码/热点名称保存成功或失败都有明确提示；`apPassSet()/apSsidSet()` 先校验再写 NVS，`putString` 返回 0 视为失败并拒绝更新内存值 |
+| **输入校验** | `apTextValid()` 只允许可打印 ASCII（0x20–0x7E）且排除 `"` 与 `\`：这两个字符会破坏 `stateJson()` 拼接，控制字符会污染串口日志；前端 `textValid()` 与固件一致。`stateJson()` 的 `ap_pass`/`ap_ssid` 也统一走 `jsonEsc()` |
+| **顺手修的落盘 bug** | 1.0.4 的 `settingsEqual()` 漏了 `gate_enable/gate_bus/gate_fresh/gate_brake/gate_admin`，只改门控开关时 `settingsService()` 会误判「值没变化」而丢弃 dirty，开关不会落盘；1.0.5 补齐 5 个字段 |
+
+**生效时机**：密码与热点名称都立即写 NVS，但 ESP32 的 `WiFi.softAP()` 已在 AP 期间绑定参数，所以**下次长按开 AP 才生效**，改完需重新连 WiFi。串口启动日志分两条打印当前热点名称与 WiFi 密码。
+
+**单测**：`tests/test_fw_pure.py` 从 43 扩到 **50 用例**，新增 `TestWifiConfig105` 覆盖默认值、无随机生成、字符校验、`settingsEqual` 门控字段、`.ino` 运行时 SSID、`stateJson`/`applySetting` 的 `ap_ssid`、网页文案与输入控件。
+
+---
+
 ## 一、按源码核对后的帧与位
 
 | 功能 | 帧 | 读 / 写 | T2 源码依据 | 本固件 |
@@ -152,11 +172,11 @@
 | 文件 | 作用 |
 |---|---|
 | `atom-chassis-fw.ino` | setup/loop、G39 按键状态机、SK6812 灯效、WiFi AP 开关、NVS 落盘调度 |
-| `config.h` | 引脚、窗口阈值、版本号（`1.0.4-chassis`） |
+| `config.h` | 引脚、窗口阈值、版本号（`1.0.5-chassis`）、默认 WiFi 密码/热点名称 |
 | `can_link.h` | TWAI 500 kbps、LISTEN_ONLY/NORMAL 切换、发送封装（重试/清队列/链路代次）、一次性回显过滤、总线在线判定、BUS-OFF 恢复 |
 | `features.h` | 0x331/0x3FD/0x3F8/0x399/0x118 处理、AP/NOA 门控、失败标志、Snooze |
 | `settings.cpp/.h` | 配置结构、NVS、运行统计、事件日志（8 条环形） |
-| `web.h` + `web_ui.h` | WebServer：`/`、`/api/state`、`/api/set`、`/api/action`；页面 gzip 后约 8.9 KB 存 PROGMEM |
+| `web.h` + `web_ui.h` | WebServer：`/`、`/api/state`、`/api/set`、`/api/action`；页面 gzip 后约 11.8 KB 存 PROGMEM（1.0.5） |
 | `web/shell.html` + `tools/web_app.js` + `tools/build_web.py` | 页面骨架、真实前端 JS、合成并 gzip 成 `web/index.html` 与 `web_ui.h` |
 
 ### 保留的简化（与 T2 不完全一致，属有意裁减）
@@ -206,9 +226,11 @@
 | `snooze` | bool | false | ULC Snooze（30 s） |
 | `c331` | string | — | 16 位 hex，补丁后 `0x331` 载荷（每上电最多写 1 次） |
 
-> **1.0.3 新增键**：`apkey`（string，8–32 字符）——AP 密码，首次上电随机生成，可在网页「设备操作」里修改；恢复默认会整区清空并重新随机。
+> **1.0.3 新增键**：`apkey`（string，8–32 字符）——WiFi 密码。1.0.3/1.0.4 为首次上电随机生成；**1.0.5 起统一默认 `1234578`**，可在网页「设备操作」里修改并存 NVS；恢复默认清 NVS 后回到默认值。
 >
 > **1.0.4 新增门控键**（bool，缺省 `true`，旧 NVS 无键即默认全开）：`gen` 总闸、`gbus` 3 s bus-awake、`gfr` ECHO 25 ms 新鲜度、`gbrk` 0x145 刹车互锁、`gadm` 0x318 管理性保持。驱动就绪闸是硬件底线，不提供开关。
+>
+> **1.0.5 新增键**：`apssid`（string，1–32 字符）——热点名称，默认 `ATOM-CHASSIS`；`apv`（uchar，值 5）——配网迁移标记，用于识别并重置旧版随机 `apkey`。两者都在「恢复默认设置」清 NVS 后按默认值重新写入。
 
 > 1.0.0 遗留键 `nag`/`nmin`/`nmax`/`wmin`/`wmax`/`nref` 不再读取，留在 NVS 无害；“恢复默认设置”会整区清空。
 
@@ -218,17 +240,17 @@
 
 ---
 
-## 四、编译信息（1.0.4）
+## 四、编译信息（1.0.5）
 
 | 项 | 值 |
 |---|---|
-| 工具链 | Arduino-ESP32 core **2.0.17** + arduino-cli 1.6.1，FQBN `esp32:esp32:m5stack-atom`，`--warnings all` 零警告 |
+| 工具链 | Arduino-ESP32 core **2.0.17** + arduino-cli 1.6.1，FQBN `esp32:esp32:m5stack-atom`，`--warnings default` 零警告 |
 | 依赖库 | Adafruit NeoPixel 1.16.0（仅此一项） |
-| 程序空间 | 808 965 B（**61%**） |
-| 全局 RAM | 47 296 B（**14%**） |
-| 应用 bin | `firmware/atom-chassis-fw-1.0.4.bin`，815 536 B，烧 `0x10000` |
-| 合并 bin | `firmware/atom-chassis-fw-1.0.4-merged.bin`，881 072 B，烧 `0x0`（推荐） |
-| SHA-256 | app `4412e7d50b6a2f410a1c2925a18625abaf2f3e329dca8da0430f4a31f70b1d8a`<br>merged `11d45b69fe9785985585b371c6a1b8893d3c59a1cef4ace347ee24af25b9169f` |
+| 程序空间 | 810 581 B（**61%**） |
+| 全局 RAM | 47 328 B（**14%**） |
+| 应用 bin | `firmware/atom-chassis-fw-1.0.5.bin`，817 152 B，烧 `0x10000` |
+| 合并 bin | `firmware/atom-chassis-fw-1.0.5-merged.bin`，882 688 B，烧 `0x0`（推荐） |
+| SHA-256 | app `a631abd59a2ee8ebe478d8ae4361b339d952b284b1088be0eef0cad48cfffbfc`<br>merged `eb5cc64ec91a0d0c5994b74e9e32c75730b6bb9cae7fda03c2e3297cbcb019b7` |
 
 ---
 
@@ -239,8 +261,8 @@
 3. TSL9 语义按 T2 默认（Extended 2/3/4→1 + 前 12 s），但本固件是整帧克隆而非 T2 的收改发多级队列，实车交互需台架验证。
 4. R79 未做 T2 的手动驾驶/Summon 暂停与多段重试；ULC Snooze 是 30 s 定时保持。
 5. 没有 OTA 升级、抓包/blackbox；升级只能 USB 重烧。
-6. 网页无登录，AP 开启时同网段设备都能改开关；但 1.0.3 起写操作必须 POST + `Origin` 同源 + CSRF token，重启/重置还需确认 token，AP 密码首次上电随机生成且可修改。
+6. 网页无登录，AP 开启时同网段设备都能改开关；但 1.0.3 起写操作必须 POST + `Origin` 同源 + CSRF token，重启/重置还需确认 token。1.0.5 起 WiFi 密码默认固定 `1234578`（安全性低于随机密码，仅适用于自有车辆/台架），可在网页修改并存 NVS；默认热点名称与默认密码请以串口日志为准。
 9. `0x318` 管理性保持、`0x145` 刹车位与 `0x39D` IBST_status 的位布局未经实车抓包确认；`0x39D` 只做能力侦听，不参与阻塞，避免错误解析造成假拦截。
 10. T2 的 2 ms 等待 / 150 ms 静默 / 340 ms 硬截止多段时序屏障、TX barrier 与紧急 flush 仍未移植；本固件的 TX barrier 等价物是 `gLinkEpoch` + `gTxMutex`。
 7. 统一 TX 门控依据的是「本帧出队时刻」的 `rx_ms`，并非总线上的真实到达时间戳；RX 队列严重积压时由 25 ms 新鲜度闸直接丢弃，配合 `rx_queue_high` 观测。该闸可用 `gate_fresh` 关闭（仅台架对照实验）。
-8. `0x318` OTA 安装状态与 `0x39B` 自动泊车位按 flipper/T2 的字段定义解析；不同车型/固件版本上的位布局未经实车确认，若该帧不存在则对应门控不会误触发（fail-closed）。
+8. **1.0.4 起已语义纠偏**：`0x39B` 只做 Legacy Body DAS_status 路由侦听（不解析、不是 Autopark），`0x318` 只作通用「管理性保持」输入（字段来自 flipper）；两者的位布局均未经实车抓包确认，若该帧不存在则对应门控不会误触发（fail-closed）。

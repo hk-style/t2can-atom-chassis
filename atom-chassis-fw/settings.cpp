@@ -13,6 +13,7 @@ bool gWifiOn = false;
 bool gPersistDirty = false;
 uint32_t gPersistDueMs = 0;
 char gApPass[AP_PASS_MAX + 1] = {0};
+char gApSsid[WIFI_SSID_MAX + 1] = {0};   // 1.0.5：可改热点名称
 
 EventLog gLogs[LOG_CAP];
 uint8_t gLogHead = 0;
@@ -162,7 +163,11 @@ static bool settingsEqual(const Settings &a, const Settings &b) {
          a.tsl9 == b.tsl9 && a.tsl9_12s == b.tsl9_12s &&
          a.tsl9_v82 == b.tsl9_v82 && a.isa == b.isa &&
          a.handsoff == b.handsoff && a.ulc == b.ulc &&
-         a.ulc_snooze == b.ulc_snooze;
+         a.ulc_snooze == b.ulc_snooze &&
+         // 1.0.5 修正：1.0.4 漏了门控 5 键，只改开关时 dirty 会被误判为"没变化"而丢弃
+         a.gate_enable == b.gate_enable && a.gate_bus == b.gate_bus &&
+         a.gate_fresh == b.gate_fresh && a.gate_brake == b.gate_brake &&
+         a.gate_admin == b.gate_admin;
 }
 
 void settingsService(uint32_t now) {
@@ -185,6 +190,16 @@ void settingsFactoryReset() {
     p.end();
   }
   settingsApplyDefaults();
+  // 1.0.5：NVS 已整区清空，内存里的 WiFi 密码/热点名称也要同步回默认，
+  // 否则重启前那 200 ms 网页仍会显示旧值（重启后 apPassLoad 也会写回默认）。
+  strncpy(gApPass, AP_PASS_DEFAULT, AP_PASS_MAX);   gApPass[AP_PASS_MAX] = '\0';
+  strncpy(gApSsid, WIFI_SSID_DEFAULT, WIFI_SSID_MAX); gApSsid[WIFI_SSID_MAX] = '\0';
+  if (p.begin(NS, false)) {
+    p.putString("apkey", gApPass);
+    p.putUChar("apv", 5);
+    p.putString("apssid", gApSsid);
+    p.end();
+  }
   gSaved = cfg;       // NVS 已清空，无需再写一遍默认表
   gPersistDirty = false;
 }
@@ -196,39 +211,77 @@ void cfgSync() {
   portEXIT_CRITICAL(&gCfgMux);
 }
 
-// ── 1.0.3：AP 密码（首次上电随机生成，之后可在网页修改） ──
-static void apPassRandom() {
-  static const char kAlphabet[] = "23456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
-  const int n = (int)(sizeof(kAlphabet) - 1);
-  for (uint8_t i = 0; i < 10; i++) {
-    gApPass[i] = kAlphabet[esp_random() % (uint32_t)n];
+// ── 1.0.5：WiFi 密码 / 热点名称（统一默认，之后可在网页修改并存 NVS） ──
+// 只允许可打印 ASCII 且不含 " 与 \：这两个字符会破坏 stateJson 的 JSON 拼接，
+// 控制字符则会污染串口日志。SSID 与密码用同一套校验。
+static bool apTextValid(const char *s, size_t minLen, size_t maxLen) {
+  if (!s) return false;
+  const size_t len = strlen(s);
+  if (len < minLen || len > maxLen) return false;
+  for (size_t i = 0; i < len; i++) {
+    const uint8_t c = (uint8_t)s[i];
+    if (c < 0x20 || c > 0x7E || c == '"' || c == '\\') return false;
   }
-  gApPass[10] = '\0';
+  return true;
+}
+
+static void apCopy(char *dst, size_t cap, const char *src) {
+  strncpy(dst, src, cap);
+  dst[cap] = '\0';
 }
 
 void apPassLoad() {
   Preferences p;
   String s;
-  if (p.begin(NS, true)) { s = p.getString("apkey", ""); p.end(); }
-  const int len = s.length();
-  if (len >= AP_PASS_MIN && len <= AP_PASS_MAX) {
-    strncpy(gApPass, s.c_str(), AP_PASS_MAX);
-    gApPass[AP_PASS_MAX] = '\0';
+  if (p.begin(NS, true)) {
+    // 1.0.5 迁移标记：旧版（1.0.3/1.0.4）的 apkey 是首次上电随机生成的 10 位，
+    // 升级后不认它，统一回到默认 1234578；用户后来自己改的密码带 apv>=5，不会被动。
+    if (p.getUChar("apv", 0) >= 5) s = p.getString("apkey", "");
+    p.end();
+  }
+  if (apTextValid(s.c_str(), AP_PASS_MIN, AP_PASS_MAX)) {
+    apCopy(gApPass, AP_PASS_MAX, s.c_str());
     return;
   }
-  apPassRandom();
-  if (p.begin(NS, false)) { p.putString("apkey", gApPass); p.end(); }
+  apCopy(gApPass, AP_PASS_MAX, AP_PASS_DEFAULT);
+  if (p.begin(NS, false)) {
+    p.putString("apkey", gApPass);
+    p.putUChar("apv", 5);
+    p.end();
+  }
 }
 
 bool apPassSet(const char *pass) {
-  if (!pass) return false;
-  const size_t len = strlen(pass);
-  if (len < AP_PASS_MIN || len > AP_PASS_MAX) return false;
+  if (!apTextValid(pass, AP_PASS_MIN, AP_PASS_MAX)) return false;
   Preferences p;
   if (!p.begin(NS, false)) return false;
-  p.putString("apkey", pass);
+  const size_t n = p.putString("apkey", pass);
+  if (n) p.putUChar("apv", 5);
   p.end();
-  strncpy(gApPass, pass, AP_PASS_MAX);
-  gApPass[AP_PASS_MAX] = '\0';
+  if (!n) return false;
+  apCopy(gApPass, AP_PASS_MAX, pass);
+  return true;
+}
+
+void apSsidLoad() {
+  Preferences p;
+  String s;
+  if (p.begin(NS, true)) { s = p.getString("apssid", ""); p.end(); }
+  if (apTextValid(s.c_str(), 1, WIFI_SSID_MAX)) {
+    apCopy(gApSsid, WIFI_SSID_MAX, s.c_str());
+    return;
+  }
+  apCopy(gApSsid, WIFI_SSID_MAX, WIFI_SSID_DEFAULT);
+  if (p.begin(NS, false)) { p.putString("apssid", gApSsid); p.end(); }
+}
+
+bool apSsidSet(const char *ssid) {
+  if (!apTextValid(ssid, 1, WIFI_SSID_MAX)) return false;
+  Preferences p;
+  if (!p.begin(NS, false)) return false;
+  const size_t n = p.putString("apssid", ssid);
+  p.end();
+  if (!n) return false;
+  apCopy(gApSsid, WIFI_SSID_MAX, ssid);
   return true;
 }

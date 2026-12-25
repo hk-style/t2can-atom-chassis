@@ -380,7 +380,7 @@ class TestHeaderContract(unittest.TestCase):
                      "#define FW_BRAKE_STATUS_ID     0x145u",
                      "#define FW_IBST_STATUS_ID      0x39Du"):
             self.assertIn(line, self.pure, line)
-        for key, val in (("FW_VERSION", '"1.0.4-chassis"'),
+        for key, val in (("FW_VERSION", '"1.0.5-chassis"'),
                          ("TX_FRESH_MS", "25UL"), ("LINK_LIVE_MS", "3000UL"),
                          ("ADMIN_HOLD_COOLDOWN_MS", "3000UL"),
                          ("BRAKE_FRESH_MS", "250UL"),
@@ -426,6 +426,73 @@ class TestHeaderContract(unittest.TestCase):
                                  "FW_BLOCK_DRIVER", "FW_BLOCK_BUS",
                                  "FW_BLOCK_FRESH", "FW_BLOCK_BRAKE",
                                  "FW_BLOCK_ADMIN"])
+
+
+class TestWifiConfig105(unittest.TestCase):
+    """1.0.5 配网契约：统一默认密码、可改热点名称、NVS 落盘、Web 文案。"""
+    FW = ROOT / "atom-chassis-fw"
+
+    @classmethod
+    def setUpClass(cls):
+        cls.read = lambda self, name: (cls.FW / name).read_text(encoding="utf-8")
+
+    def test_config_defaults(self):
+        cfg = self.read("config.h")
+        self.assertIn('#define AP_PASS_DEFAULT   "1234578"', cfg)
+        self.assertIn('#define WIFI_SSID_DEFAULT "ATOM-CHASSIS"', cfg)
+        self.assertIn("#define WIFI_SSID_MAX 32", cfg)
+        self.assertNotIn('#define WIFI_SSID "', cfg)
+
+    def test_no_random_password_generation(self):
+        cpp = self.read("settings.cpp")
+        self.assertNotIn("apPassRandom", cpp)
+        self.assertNotIn("esp_random()", cpp)
+        for name in ("apTextValid", "apPassLoad", "apPassSet", "apSsidLoad", "apSsidSet"):
+            self.assertIn(name + "(", cpp, name)
+        self.assertIn('p.putUChar("apv", 5)', cpp)      # 旧版随机 apkey 的迁移标记
+        self.assertIn('p.putString("apssid", ssid)', cpp)
+
+    def test_text_validation_rejects_json_breakers(self):
+        cpp = self.read("settings.cpp")
+        body = cpp[cpp.find("static bool apTextValid"):]
+        body = body[:body.find("\n}")]
+        self.assertIn("c < 0x20 || c > 0x7E", body)
+        self.assertIn("c == '\"'", body)
+        self.assertIn("c == '\\\\'", body)
+
+    def test_settings_equal_covers_gate_switches(self):
+        cpp = self.read("settings.cpp")
+        body = cpp[cpp.find("static bool settingsEqual"):]
+        body = body[:body.find("\n}")]
+        for field in ("gate_enable", "gate_bus", "gate_fresh", "gate_brake", "gate_admin"):
+            self.assertIn("a." + field + " == b." + field, body, field)
+
+    def test_ino_uses_runtime_ssid(self):
+        ino = self.read("atom-chassis-fw.ino")
+        self.assertIn("WiFi.softAP(gApSsid, gApPass)", ino)
+        self.assertIn("apSsidLoad();", ino)
+        self.assertNotIn("WIFI_SSID,", ino)
+
+    def test_state_json_and_apply_setting(self):
+        web = self.read("web.h")
+        self.assertIn('ap_ssid', web)
+        self.assertIn("jsonEsc(gApPass)", web)
+        self.assertIn("jsonEsc(gApSsid)", web)
+        self.assertIn('k == "ap_ssid"', web)
+        self.assertIn("if (!apSsidSet(v.c_str())) return false;", web)
+
+    def test_web_copy_and_inputs(self):
+        html = self.read("web/shell.html")
+        js = self.read("tools/web_app.js")
+        self.assertIn("WiFi 密码", html)
+        self.assertNotIn("AP 密码", html)
+        self.assertIn('id="apSsidTxt"', html)
+        self.assertIn('id="btnApSsid"', html)
+        self.assertIn("fw 1.0.5-chassis", html)
+        self.assertIn("1.0.3 起 · 1.0.4 可配置", html)
+        self.assertIn('setKey("ap_ssid", v)', js)
+        self.assertIn('$("apSsidTxt").textContent', js)
+        self.assertIn("textValid(v)", js)
 
 
 if __name__ == "__main__":

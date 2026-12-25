@@ -78,6 +78,7 @@ extern bool gWifiOn;
 extern bool gPersistDirty;
 extern uint32_t gPersistDueMs;
 extern char gApPass[AP_PASS_MAX + 1];
+extern char gApSsid[WIFI_SSID_MAX + 1];   // 1.0.5：可改热点名称
 
 // ── 事件日志（最多 8 条，环形） ──
 #define LOG_CAP 8
@@ -97,5 +98,7 @@ void settingsFactoryReset();
 void settingsMarkDirty();
 void settingsService(uint32_t now);
 void cfgSync();          // 在 gCfgMux 下把 cfg 原子拷贝到 gCanCfg
-void apPassLoad();       // 读 NVS apkey；首次上电随机生成并落盘
+void apPassLoad();       // 1.0.5：读 NVS apkey；无有效值/旧版随机值 → 默认 1234578 并落盘
 bool apPassSet(const char *pass);
+void apSsidLoad();       // 1.0.5：读 NVS apssid；无有效值 → 默认 ATOM-CHASSIS 并落盘
+bool apSsidSet(const char *ssid);

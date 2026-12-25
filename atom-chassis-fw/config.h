@@ -4,7 +4,7 @@
 // ─────────────────────────────────────────────────────────────
 #pragma once
 
-#define FW_VERSION "1.0.4-chassis"
+#define FW_VERSION "1.0.5-chassis"
 
 // ── 硬件引脚（ATOM Lite 固定，不可改） ──
 // Atomic CAN Base 走 Atomic Bus：G22 = CAN_TX → 收发器 TXD
@@ -46,8 +46,10 @@
 #define BTN_LONG_MS 1500UL          // 长按阈值
 #define BTN_DEBOUNCE_MS 25UL
 
-// ── WiFi AP（不保存，上电恒关；密码首次上电随机生成并存入 NVS） ──
-#define WIFI_SSID "ATOM-CHASSIS"
+// ── 1.0.5 WiFi AP（上电恒关；默认密码/热点名称存 NVS，可在网页修改） ──
+#define WIFI_SSID_DEFAULT "ATOM-CHASSIS"
+#define AP_PASS_DEFAULT   "1234578"
+#define WIFI_SSID_MAX 32             // ESP32 softAP SSID 上限（字节）
 #define AP_PASS_MIN 8
 #define AP_PASS_MAX 32
 

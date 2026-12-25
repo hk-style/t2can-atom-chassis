@@ -19,6 +19,10 @@
 //   0x39B 纠偏为 Legacy Body DAS_status 路由侦听（不再当 Autopark 解析）
 //   no-reboot 补发前 5 s 20 Hz / 6 s 休眠唤醒 / epoch 变化重开窗
 //   驱动卸载容忍 0x102（v3.26.2）、NVS 写失败保留 dirty 重试（v3.28.2）
+// 1.0.5（Web/配网）：
+//   默认 WiFi 密码统一 1234578（去掉 1.0.3 起的随机生成）、热点名称可改并存 NVS
+//   网页文案统一「WiFi 密码」；密码/SSID 输入做可打印字符校验，防止破坏 stateJson
+//   修正 settingsEqual 漏掉门控 5 键导致开关改动不落盘的问题
 //
 // 交互：
 //   G39 短按  → 切换 CAN 注入（写入 NVS）
@@ -63,10 +67,11 @@ static void toggleWifi() {
   } else {
     WiFi.mode(WIFI_AP);
     WiFi.setSleep(false);
-    if (WiFi.softAP(WIFI_SSID, gApPass)) {
+    if (WiFi.softAP(gApSsid, gApPass)) {
       gWifiOn = true;
       webBegin();
-      logEvent(0, "长按：WiFi AP ON · SSID %s / %s", WIFI_SSID, gApPass);
+      logEvent(0, "长按：WiFi AP ON · 热点 %s", gApSsid);
+      logEvent(0, "WiFi 密码 %s", gApPass);
     } else {
       logEvent(2, "WiFi AP 启动失败");
     }
@@ -178,6 +183,7 @@ void setup() {
   gBootMs = millis();
   settingsLoad();
   apPassLoad();
+  apSsidLoad();
   nrLoad();
   gTxMutex = xSemaphoreCreateMutex();
   (void)esp_task_wdt_init(WDT_TIMEOUT_S, true);   // 已由内核初始化时返回 INVALID_STATE，忽略
@@ -194,7 +200,8 @@ void setup() {
 
   logEvent(0, "boot %s · Chassis 500k · inject=%d", FW_VERSION, cfg.inject ? 1 : 0);
   logEvent(0, "上电恒 LISTEN_ONLY；%s", gAutoArmPending ? "总线稳定 2 s 后自动武装" : "需短按 G39 / 网页激活注入");
-  logEvent(0, "WiFi 恒关；AP 密码 %s", gApPass);
+  logEvent(0, "WiFi 恒关；热点 %s", gApSsid);
+  logEvent(0, "WiFi 密码 %s（默认 1234578）", gApPass);
 }
 
 void loop() {
