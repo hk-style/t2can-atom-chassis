@@ -90,6 +90,12 @@ static void settingsLoadRaw(Preferences &p) {
   cfg.handsoff        = p.getBool("ho",      false);
   cfg.ulc             = p.getUChar("ulc",    0);
   cfg.ulc_snooze      = p.getBool("snooze",  false);
+  // 1.0.4 门控开关：缺省值一律 true（新键在旧 NVS 上不存在时也保持全开）
+  cfg.gate_enable     = p.getBool("gen",     true);
+  cfg.gate_bus        = p.getBool("gbus",    true);
+  cfg.gate_fresh      = p.getBool("gfr",     true);
+  cfg.gate_brake      = p.getBool("gbrk",    true);
+  cfg.gate_admin      = p.getBool("gadm",    true);
   if (cfg.ulc > 3) cfg.ulc = 0;
 }
 
@@ -103,31 +109,43 @@ void settingsLoad() {
 }
 
 // 1.0.3：只写发生变化的键，避免整表擦写；同时刷新落盘镜像
-static void settingsWrite(Preferences &p) {
-  if (gSaved.inject           != cfg.inject)          p.putBool("inject",  cfg.inject);
-  if (gSaved.tlssc_restore    != cfg.tlssc_restore)   p.putBool("t331",    cfg.tlssc_restore);
-  if (gSaved.no_reboot        != cfg.no_reboot)       p.putBool("noreb",   cfg.no_reboot);
-  if (gSaved.tlssc_bit38      != cfg.tlssc_bit38)     p.putBool("b38",     cfg.tlssc_bit38);
-  if (gSaved.r79              != cfg.r79)             p.putBool("r79",     cfg.r79);
-  if (gSaved.r79_bit18_clear  != cfg.r79_bit18_clear) p.putBool("b18",     cfg.r79_bit18_clear);
-  if (gSaved.vision_speed     != cfg.vision_speed)    p.putBool("vis",     cfg.vision_speed);
-  if (gSaved.dms_off          != cfg.dms_off)         p.putBool("dms",     cfg.dms_off);
-  if (gSaved.tsl9             != cfg.tsl9)            p.putBool("tsl9",    cfg.tsl9);
-  if (gSaved.tsl9_12s         != cfg.tsl9_12s)        p.putBool("tsl9w",   cfg.tsl9_12s);
-  if (gSaved.tsl9_v82         != cfg.tsl9_v82)        p.putBool("tsl9v",   cfg.tsl9_v82);
-  if (gSaved.isa              != cfg.isa)             p.putBool("isa",     cfg.isa);
-  if (gSaved.handsoff         != cfg.handsoff)        p.putBool("ho",      cfg.handsoff);
-  if (gSaved.ulc              != cfg.ulc)             p.putUChar("ulc",    cfg.ulc);
-  if (gSaved.ulc_snooze       != cfg.ulc_snooze)      p.putBool("snooze",  cfg.ulc_snooze);
-  gSaved = cfg;
+// 1.0.4（对齐 v3.28.2）：返回是否全部写成功；有失败则保留 gSaved 与 dirty，
+// 由 settingsService 下一轮重试，避免"界面显示已保存但 NVS 静默失败"。
+static bool settingsWrite(Preferences &p) {
+  bool ok = true;
+#define PUT_BOOL(key, cur, saved) \
+  if ((saved) != (cur)) { if (p.putBool(key, cur) == 0) ok = false; }
+  PUT_BOOL("inject", cfg.inject, gSaved.inject);
+  PUT_BOOL("t331", cfg.tlssc_restore, gSaved.tlssc_restore);
+  PUT_BOOL("noreb", cfg.no_reboot, gSaved.no_reboot);
+  PUT_BOOL("b38", cfg.tlssc_bit38, gSaved.tlssc_bit38);
+  PUT_BOOL("r79", cfg.r79, gSaved.r79);
+  PUT_BOOL("b18", cfg.r79_bit18_clear, gSaved.r79_bit18_clear);
+  PUT_BOOL("vis", cfg.vision_speed, gSaved.vision_speed);
+  PUT_BOOL("dms", cfg.dms_off, gSaved.dms_off);
+  PUT_BOOL("tsl9", cfg.tsl9, gSaved.tsl9);
+  PUT_BOOL("tsl9w", cfg.tsl9_12s, gSaved.tsl9_12s);
+  PUT_BOOL("tsl9v", cfg.tsl9_v82, gSaved.tsl9_v82);
+  PUT_BOOL("isa", cfg.isa, gSaved.isa);
+  PUT_BOOL("ho", cfg.handsoff, gSaved.handsoff);
+  if (gSaved.ulc != cfg.ulc) { if (p.putUChar("ulc", cfg.ulc) == 0) ok = false; }
+  PUT_BOOL("snooze", cfg.ulc_snooze, gSaved.ulc_snooze);
+  PUT_BOOL("gen", cfg.gate_enable, gSaved.gate_enable);
+  PUT_BOOL("gbus", cfg.gate_bus, gSaved.gate_bus);
+  PUT_BOOL("gfr", cfg.gate_fresh, gSaved.gate_fresh);
+  PUT_BOOL("gbrk", cfg.gate_brake, gSaved.gate_brake);
+  PUT_BOOL("gadm", cfg.gate_admin, gSaved.gate_admin);
+  if (ok) gSaved = cfg;   // 只有全部写成功才推进镜像
+  return ok;
 }
+#undef PUT_BOOL
 
 void settingsSaveNow() {
   Preferences p;
   if (!p.begin(NS, false)) return;
-  settingsWrite(p);
+  const bool ok = settingsWrite(p);
   p.end();
-  gPersistDirty = false;
+  if (ok) gPersistDirty = false;   // 写失败保留 dirty，下一轮重试
 }
 
 void settingsMarkDirty() {

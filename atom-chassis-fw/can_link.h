@@ -30,9 +30,14 @@ static uint32_t gLastInstallMs = 0;
 static volatile bool gForceDisarm = false;
 static volatile bool gDegradePending = false;
 
-// 1.0.3：TX 门控输入（仅 CAN 任务写）
-static uint32_t gOtaMs = 0, gAutoparkMs = 0;
-static bool gOtaInstalling = false, gAutoparkActive = false;
+// 1.0.4：TX 门控输入（仅 CAN 任务写）
+// 0x318 管理性保持：字段定义来自 flipper，T2CAN Universal 中无对应解析，未经实车确认
+static uint32_t gAdminMs = 0;
+static bool gAdminHold = false;
+// 两个独立刹车源：st = 0 未见 / 1 released / 2 applied / 3 invalid
+// v3.29.1：一个源的 applied/invalid 不能被另一个源清掉，只能自己报松开或随 CAN epoch 重置
+struct BrakeSrc { uint32_t ms; uint8_t st; };
+static BrakeSrc gBrakeSrc[2];   // [0]=0x145 ESP_status, [1]=0x39D IBST_status
 
 // ── 自回显过滤：TWAI 在 NORMAL 模式下会把自己发出的帧也放进 RX 队列 ──
 // 每次成功发送登记一条"待吞掉"指纹；收到匹配帧只吞 1 次并作废该条，
@@ -67,27 +72,50 @@ static inline bool canLinkLive(uint32_t now) {
   return rt.stockRxMs != 0 && (uint32_t)(now - rt.stockRxMs) < LINK_LIVE_MS;
 }
 
-// ── 1.0.3：统一 TX 门控快照 ──
+// 链路代次推进：重装驱动 / BUS-OFF 恢复时作废在途重试、回显指纹与刹车源
+static void linkEpochBump() {
+  gLinkEpoch++;
+  memset(gEcho, 0, sizeof(gEcho));
+  memset(gBrakeSrc, 0, sizeof(gBrakeSrc));
+  gAdminHold = false;
+}
+
+// ── 1.0.3 统一 TX 门控快照 / 1.0.4 可配置开关 ──
 static inline FwTxGate txGateMake(uint32_t now) {
   FwTxGate g;
   g.now = now;
   g.frameRxMs = rt.stockRxMs;
-  g.otaMs = gOtaMs;
-  g.autoparkMs = gAutoparkMs;
+  g.adminMs = gAdminMs;
   g.driverReady = gTwaiReady;
   g.driverNormal = gTwaiNormal;
-  g.otaInstalling = gOtaInstalling && fwFresh(now, gOtaMs, OTA_STALE_MS);
-  g.autoparkActive = gAutoparkActive && fwFresh(now, gAutoparkMs, AUTOPARK_STALE_MS);
+  g.adminHold = gAdminHold && fwFresh(now, gAdminMs, ADMIN_HOLD_STALE_MS);
+  g.brakeBlocking =
+      fwBrakeSourceBlocking(gBrakeSrc[0].st, now, gBrakeSrc[0].ms, BRAKE_FRESH_MS) ||
+      fwBrakeSourceBlocking(gBrakeSrc[1].st, now, gBrakeSrc[1].ms, BRAKE_FRESH_MS);
+  rt.brakeBlocking = g.brakeBlocking;
+  rt.adminHold = g.adminHold;
+  rt.brakeSource = (uint8_t)(gBrakeSrc[0].st ? 1u : (gBrakeSrc[1].st ? 2u : 0u));
   return g;
+}
+
+static inline FwGateMask txMaskMake() {
+  FwGateMask m;
+  m.enable = gCanCfg.gate_enable;
+  m.bus    = gCanCfg.gate_bus;
+  m.fresh  = gCanCfg.gate_fresh;
+  m.brake  = gCanCfg.gate_brake;
+  m.admin  = gCanCfg.gate_admin;
+  return m;
 }
 
 static void txBlockCount(FwBlockWhy why) {
   switch (why) {
+    case FW_BLOCK_DISABLED: rt.txBlockDisabled++; break;
     case FW_BLOCK_DRIVER:   rt.txBlockDriver++; break;
     case FW_BLOCK_BUS:      rt.txBlockBus++; break;
     case FW_BLOCK_FRESH:    rt.txBlockFresh++; break;
-    case FW_BLOCK_OTA:      rt.txBlockOta++; break;
-    case FW_BLOCK_AUTOPARK: rt.txBlockAuto++; break;
+    case FW_BLOCK_BRAKE:    rt.txBlockBrake++; break;
+    case FW_BLOCK_ADMIN:    rt.txBlockAdmin++; break;
     default: break;
   }
 }
@@ -95,11 +123,15 @@ static void txBlockCount(FwBlockWhy why) {
 static void twaiEnd() {
   if (!gTwaiReady) return;
   twai_stop();
-  twai_driver_uninstall();
+  // v3.26.2：驱动未安装时 SDK 会返回 ESP_ERR_INVALID_ARG(0x102)，
+  // 这不是故障；容忍它，其余错误记日志但仍继续按"未就绪"处理。
+  const esp_err_t e = twai_driver_uninstall();
+  if (e != ESP_OK && e != ESP_ERR_INVALID_ARG) {
+    logEvent(2, "TWAI 卸载异常 err=%d", (int)e);
+  }
   gTwaiReady = false;
   gTwaiNormal = false;
-  gLinkEpoch++;
-  memset(gEcho, 0, sizeof(gEcho));      // 旧代次的回显指纹全部作废
+  linkEpochBump();
 }
 
 // 返回是否安装/启动成功；失败时不声称自己是 NORMAL，由 canTask 定期重装
@@ -116,8 +148,7 @@ static bool twaiBegin(bool normalMode) {
   if (inst == ESP_OK) gTwaiReady = (twai_start() == ESP_OK);
   else gTwaiReady = false;
   gTwaiNormal = gTwaiReady ? normalMode : false;
-  gLinkEpoch++;
-  memset(gEcho, 0, sizeof(gEcho));
+  linkEpochBump();
   if (gTwaiReady) return true;
   rt.installFail++;
   logEvent(2, "TWAI 安装/启动失败 err=%d → %lu ms 后重试", (int)inst,
@@ -129,13 +160,14 @@ static bool twaiBegin(bool normalMode) {
 // ECHO = 收到原帧后 25 ms 内回显；REPLAY = no-reboot 补发（只要求 3 s 内总线在线）
 static bool canSend(uint32_t id, const uint8_t *data, uint8_t dlc,
                     FwTxClass cls = FW_TX_ECHO) {
-  if (!gTwaiReady || !gTwaiNormal || dlc > 8) { rt.txFail++; return false; }
+  if (dlc > 8) { rt.txFail++; return false; }
   if (gForceDisarm) { rt.txFail++; return false; }   // deadman 已触发，立即静默
 
   const uint32_t now = millis();
   const FwTxGate gate = txGateMake(now);
-  const FwBlockWhy why = fwTxBlockReason(&gate, cls, TX_FRESH_MS, LINK_LIVE_MS,
-                                        OTA_COOLDOWN_MS, AUTOPARK_COOLDOWN_MS);
+  const FwGateMask mask = txMaskMake();
+  const FwBlockWhy why = fwTxBlockReason(&gate, &mask, cls, TX_FRESH_MS,
+                                         LINK_LIVE_MS, ADMIN_HOLD_COOLDOWN_MS);
   if (why != FW_BLOCK_NONE) {
     txBlockCount(why);
     rt.txFail++;
@@ -255,10 +287,9 @@ static void canTask(void *) {
         rt.errCount = (uint32_t)st.rx_error_counter + (uint32_t)st.tx_error_counter;
         if (st.msgs_to_rx >= RX_QUEUE_HIGH_WATER) rt.rxQueueHigh++;
         if (st.state == TWAI_STATE_BUS_OFF) {
-          gLinkEpoch++;                        // 作废在途重试与回显指纹
           twai_clear_transmit_queue();
           twai_initiate_recovery();
-          memset(gEcho, 0, sizeof(gEcho));
+          linkEpochBump();                     // 作废在途重试 / 回显指纹 / 刹车源
           logEvent(2, "CAN BUS-OFF → 自动恢复");
         } else if (st.state == TWAI_STATE_STOPPED) {
           twai_start();

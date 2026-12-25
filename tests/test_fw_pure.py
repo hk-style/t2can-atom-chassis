@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Host-side pure-function tests for t2can-atom-chassis (1.0.3).
+"""Host-side pure-function tests for t2can-atom-chassis (1.0.4).
 
 The firmware's decision logic lives in atom-chassis-fw/fw_pure.h (plain C++,
 no Arduino/FreeRTOS).  These tests do two things:
   1. Behaviour: a Python reference implementation of the same specification
      is exercised at boundaries (clock wrap, counter wrap, 24/25/26 ms,
-     cooldowns, stale release, fail-closed ordering).
+     brake freshness, gate switches, cooldowns, fail-closed ordering).
   2. Contract: the C header is parsed to assert constants, function presence
      and transformation ordering, so the firmware cannot silently drift away
      from the tested spec.
@@ -73,30 +73,63 @@ def das_transform(out, do_tsl9, in_win, v82, do_isa):
     return bool(mod), out, bool(mod & 1), bool(mod & 2)
 
 
-# Block reasons mirror the FwBlockWhy enum order.
-NONE, DRIVER, BUS, FRESH, OTA, AUTOPARK = range(6)
+# Block reasons mirror the FwBlockWhy enum order (1.0.4).
+NONE, DISABLED, DRIVER, BUS, FRESH, BRAKE, ADMIN = range(7)
 ECHO, REPLAY = 0, 1
 
 
-def tx_block_reason(g, cls, fresh_ms, bus_live_ms, ota_cd, ap_cd):
+def brake_state(b3):
+    """0x145 ESP_status byte3 bits5..6: 1=released, 2=applied, 0/3=invalid."""
+    return (b3 >> 5) & 0x03
+
+
+def brake_source_blocking(st, now, ms, fresh_ms):
+    """st==0 means the source was never observed; all else must be fresh+released."""
+    if st == 0:
+        return False
+    if st == 1 and fresh(now, ms, fresh_ms):
+        return False
+    return True
+
+
+def admin_hold_state(b6):
+    return b6 & 0x03
+
+
+def mask(enable=True, bus=True, fresh=True, brake=True, admin=True):
+    return dict(enable=enable, bus=bus, fresh=fresh, brake=brake, admin=admin)
+
+
+ALL_ON = mask()
+
+
+def tx_block_reason(g, m, cls, fresh_ms, bus_live_ms, admin_cd):
+    if not m["enable"]:
+        return DISABLED
     if not g["driver_ready"] or not g["driver_normal"]:
         return DRIVER
-    if not fresh(g["now"], g["frame_rx_ms"], bus_live_ms):
+    if m["bus"] and not fresh(g["now"], g["frame_rx_ms"], bus_live_ms):
         return BUS
-    if cls == ECHO and not fresh(g["now"], g["frame_rx_ms"], fresh_ms):
+    if m["fresh"] and cls == ECHO and not fresh(g["now"], g["frame_rx_ms"], fresh_ms):
         return FRESH
-    if g["ota_installing"] or fresh(g["now"], g["ota_ms"], ota_cd):
-        return OTA
-    if g["autopark_active"] or fresh(g["now"], g["autopark_ms"], ap_cd):
-        return AUTOPARK
+    if m["brake"] and g["brake_blocking"]:
+        return BRAKE
+    if m["admin"] and (g["admin_hold"] or fresh(g["now"], g["admin_ms"], admin_cd)):
+        return ADMIN
     return NONE
 
 
-def gate(now=10000, frame=10000, ota_ms=0, ap_ms=0, ready=True,
-         normal=True, installing=False, autopark=False):
-    return dict(now=now, frame_rx_ms=frame, ota_ms=ota_ms, autopark_ms=ap_ms,
+def gate(now=10000, frame=10000, admin_ms=0, ready=True, normal=True,
+         hold=False, brake_blocking=False, m=None):
+    return dict(now=now, frame_rx_ms=frame, admin_ms=admin_ms,
                 driver_ready=ready, driver_normal=normal,
-                ota_installing=installing, autopark_active=autopark)
+                admin_hold=hold, brake_blocking=brake_blocking,
+                m=m if m is not None else ALL_ON)
+
+
+def why(g, cls=ECHO, fresh_ms=25, bus_live_ms=3000, admin_cd=3000, m=None):
+    return tx_block_reason(g, m if m is not None else g["m"],
+                           cls, fresh_ms, bus_live_ms, admin_cd)
 
 
 def capability_available(count):
@@ -105,7 +138,6 @@ def capability_available(count):
 
 class TestChecksumAndCounter(unittest.TestCase):
     def test_0x399_checksum_matches_review_example(self):
-        # Review example: 0x03+0x99+0x04+0x00*4+0x04+0x20 = 0xC4
         d = [0x04, 0, 0, 0, 0, 0x04, 0x20, 0]
         self.assertEqual(additive_checksum(0x399, d), 0xC4)
 
@@ -124,7 +156,7 @@ class TestChecksumAndCounter(unittest.TestCase):
     def test_counter_increments_high_nibble_and_wraps(self):
         self.assertEqual(bump_counter(0x10), 0x20)
         self.assertEqual(bump_counter(0xF0), 0x00)
-        self.assertEqual(bump_counter(0x2F), 0x3F)  # low nibble preserved
+        self.assertEqual(bump_counter(0x2F), 0x3F)
 
     def test_counter_low_nibble_never_touched(self):
         for low in range(16):
@@ -144,8 +176,8 @@ class TestDasTransform(unittest.TestCase):
 
     def test_no_modification_means_no_counter_no_checksum_rewrite(self):
         d = self.base()
-        d[5] = 0x04  # handsOn already 1
-        d[7] = 0xDE  # deliberately wrong checksum
+        d[5] = 0x04
+        d[7] = 0xDE
         mod, out, _, _ = das_transform(d, True, True, False, False)
         self.assertFalse(mod)
         self.assertEqual(out[6], 0x10)
@@ -175,7 +207,7 @@ class TestDasTransform(unittest.TestCase):
     def test_both_modifications_share_one_counter_increment(self):
         _, out, ho, isa = das_transform(self.base(), True, True, False, True)
         self.assertTrue(ho and isa)
-        self.assertEqual(out[6], 0x20)  # only +1, not +2
+        self.assertEqual(out[6], 0x20)
 
     def test_isa_idempotent_when_bit_already_set(self):
         d = self.base()
@@ -203,7 +235,7 @@ class TestFreshnessAndGates(unittest.TestCase):
 
     def test_never_seen_is_not_fresh(self):
         self.assertFalse(fresh(10000, 0, 3000))
-        self.assertEqual(tx_block_reason(gate(frame=0), ECHO, 25, 3000, 3000, 2000), BUS)
+        self.assertEqual(why(gate(frame=0)), BUS)
 
     def test_ap_active_and_noa_state_ranges(self):
         self.assertTrue(ap_active(3, 10000, 10000, 1500))
@@ -226,53 +258,99 @@ class TestFreshnessAndGates(unittest.TestCase):
         self.assertTrue(capability_available(1))
 
 
-class TestTxGate(unittest.TestCase):
-    def test_echo_allowed_only_inside_25ms(self):
-        g = gate(now=10000, frame=9980)
-        self.assertEqual(tx_block_reason(g, ECHO, 25, 3000, 3000, 2000), NONE)
-        self.assertEqual(tx_block_reason(gate(now=10005, frame=9980), ECHO, 25, 3000, 3000, 2000), FRESH)
+class TestBrakeInterlock(unittest.TestCase):
+    def test_0x145_byte3_bits_5_6_decoding(self):
+        self.assertEqual(brake_state(0x00), 0)   # invalid
+        self.assertEqual(brake_state(0x20), 1)   # released
+        self.assertEqual(brake_state(0x40), 2)   # applied
+        self.assertEqual(brake_state(0x60), 3)   # invalid
+        self.assertEqual(brake_state(0x1F), 0)   # other bits ignored
 
-    def test_replay_allowed_up_to_bus_live_but_not_beyond(self):
+    def test_never_observed_source_does_not_block(self):
+        self.assertFalse(brake_source_blocking(0, 10000, 0, 250))
+
+    def test_released_fresh_allows_stale_or_applied_blocks(self):
+        self.assertFalse(brake_source_blocking(1, 10249, 10000, 250))
+        self.assertTrue(brake_source_blocking(1, 10250, 10000, 250))   # 250 ms boundary
+        self.assertTrue(brake_source_blocking(2, 10000, 10000, 250))
+        self.assertTrue(brake_source_blocking(3, 10000, 10000, 250))
+
+    def test_clock_wrap_in_brake_freshness(self):
+        self.assertFalse(brake_source_blocking(1, 10, U32 - 10, 250))
+        self.assertTrue(brake_source_blocking(1, 300, U32 - 10, 250))
+
+    def test_brake_blocks_before_admin_and_respects_switch(self):
+        g = gate(hold=True, brake_blocking=True)
+        self.assertEqual(why(g), BRAKE)
+        self.assertEqual(why(g, m=mask(brake=False)), ADMIN)
+        self.assertEqual(why(g, m=mask(brake=False, admin=False)), NONE)
+
+
+class TestAdminHold(unittest.TestCase):
+    def test_admin_hold_state_is_low_two_bits(self):
+        self.assertEqual(admin_hold_state(0x00), 0)
+        self.assertEqual(admin_hold_state(0x01), 1)
+        self.assertEqual(admin_hold_state(0x02), 2)
+        self.assertEqual(admin_hold_state(0xFF), 3)
+
+    def test_hold_active_and_3s_cooldown(self):
+        self.assertEqual(why(gate(hold=True), REPLAY), ADMIN)
+        self.assertEqual(why(gate(now=12000, frame=12000, admin_ms=10000), REPLAY), ADMIN)
+        self.assertEqual(why(gate(now=13000, frame=13000, admin_ms=10000), REPLAY), NONE)
+
+
+class TestGateSwitches(unittest.TestCase):
+    def test_master_switch_has_top_priority(self):
+        self.assertEqual(why(gate(m=mask(enable=False))), DISABLED)
+        self.assertEqual(why(gate(ready=False, hold=True, brake_blocking=True,
+                                 m=mask(enable=False))), DISABLED)
+
+    def test_bus_switch_off_allows_stale_bus(self):
+        self.assertEqual(why(gate(now=20000, frame=0)), BUS)
+        self.assertEqual(why(gate(now=20000, frame=0, m=mask(bus=False)), REPLAY), NONE)
+
+    def test_fresh_switch_off_allows_stale_echo_template(self):
         g = gate(now=12000, frame=10000)
-        self.assertEqual(tx_block_reason(g, ECHO, 25, 3000, 3000, 2000), FRESH)
-        self.assertEqual(tx_block_reason(g, REPLAY, 25, 3000, 3000, 2000), NONE)
-        self.assertEqual(tx_block_reason(gate(now=13000, frame=10000), REPLAY, 25, 3000, 3000, 2000), BUS)
+        self.assertEqual(why(g), FRESH)
+        self.assertEqual(why(g, m=mask(fresh=False)), NONE)
 
-    def test_driver_states_are_highest_priority(self):
-        self.assertEqual(tx_block_reason(gate(ready=False), ECHO, 25, 3000, 3000, 2000), DRIVER)
-        self.assertEqual(tx_block_reason(gate(normal=False), ECHO, 25, 3000, 3000, 2000), DRIVER)
-        self.assertEqual(tx_block_reason(gate(ready=False, frame=0), REPLAY, 25, 3000, 3000, 2000), DRIVER)
+    def test_replay_never_checks_per_frame_freshness(self):
+        g = gate(now=12000, frame=10000)
+        self.assertEqual(why(g, REPLAY), NONE)
+        self.assertEqual(why(gate(now=13000, frame=10000), REPLAY), BUS)
 
-    def test_ota_installing_and_cooldown(self):
-        self.assertEqual(tx_block_reason(gate(installing=True), REPLAY, 25, 3000, 3000, 2000), OTA)
-        g = gate(now=12000, frame=12000, ota_ms=10000, installing=False)
-        self.assertEqual(tx_block_reason(g, REPLAY, 25, 3000, 3000, 2000), OTA)   # 2 s < 3 s cooldown
-        g2 = gate(now=13000, frame=13000, ota_ms=10000, installing=False)
-        self.assertEqual(tx_block_reason(g2, REPLAY, 25, 3000, 3000, 2000), NONE)  # exactly 3 s released
+    def test_driver_gate_is_hardware_bottom_line(self):
+        # driver has no switch: even with every switch off it still blocks
+        self.assertEqual(why(gate(ready=False, m=mask(enable=True, bus=False,
+                                                     fresh=False, brake=False,
+                                                     admin=False))), DRIVER)
+        self.assertEqual(why(gate(normal=False, m=mask(bus=False))), DRIVER)
 
-    def test_autopark_active_and_cooldown(self):
-        self.assertEqual(tx_block_reason(gate(autopark=True), REPLAY, 25, 3000, 3000, 2000), AUTOPARK)
-        g = gate(now=11000, frame=11000, ap_ms=10000, autopark=False)
-        self.assertEqual(tx_block_reason(g, REPLAY, 25, 3000, 3000, 2000), AUTOPARK)
-        g2 = gate(now=12000, frame=12000, ap_ms=10000, autopark=False)
-        self.assertEqual(tx_block_reason(g2, REPLAY, 25, 3000, 3000, 2000), NONE)
+    def test_switches_are_independent(self):
+        g = gate(now=12000, frame=10000, hold=True, brake_blocking=True)
+        self.assertEqual(why(g, m=mask(fresh=False)), BRAKE)
+        self.assertEqual(why(g, m=mask(fresh=False, brake=False)), ADMIN)
+        self.assertEqual(why(g, m=mask(fresh=False, brake=False, admin=False)), NONE)
 
-    def test_fail_closed_order_bus_before_fresh_before_ota(self):
-        g = gate(now=20000, frame=0, installing=True)
-        self.assertEqual(tx_block_reason(g, ECHO, 25, 3000, 3000, 2000), BUS)
-        g2 = gate(now=10000, frame=9000, installing=True)  # stale frame but bus-live
-        self.assertEqual(tx_block_reason(g2, ECHO, 25, 3000, 3000, 2000), FRESH)
-        g3 = gate(now=10000, frame=9990, installing=True)
-        self.assertEqual(tx_block_reason(g3, ECHO, 25, 3000, 3000, 2000), OTA)
+
+class TestTxGateOrder(unittest.TestCase):
+    def test_echo_allowed_only_inside_25ms(self):
+        self.assertEqual(why(gate(now=10000, frame=9980)), NONE)
+        self.assertEqual(why(gate(now=10005, frame=9980)), FRESH)
+
+    def test_fail_closed_order_bus_before_fresh_before_brake_before_admin(self):
+        self.assertEqual(why(gate(now=20000, frame=0, hold=True)), BUS)
+        self.assertEqual(why(gate(now=10000, frame=9000, hold=True)), FRESH)
+        self.assertEqual(why(gate(now=10000, frame=9990, hold=True,
+                                  brake_blocking=True)), BRAKE)
+        self.assertEqual(why(gate(now=10000, frame=9990, hold=True)), ADMIN)
 
     def test_clock_wrap_in_gate(self):
-        g = gate(now=10, frame=U32 - 5)
-        self.assertEqual(tx_block_reason(g, ECHO, 25, 3000, 3000, 2000), NONE)
+        self.assertEqual(why(gate(now=10, frame=U32 - 5)), NONE)
 
     def test_one_source_cannot_override_another_unsafe_state(self):
-        # OTA active blocks even when Autopark released and vice versa
-        self.assertEqual(tx_block_reason(gate(installing=True, autopark=True), REPLAY, 25, 3000, 3000, 2000), OTA)
-        self.assertEqual(tx_block_reason(gate(autopark=True, installing=False), REPLAY, 25, 3000, 3000, 2000), AUTOPARK)
+        self.assertEqual(why(gate(hold=True, brake_blocking=True), REPLAY), BRAKE)
+        self.assertEqual(why(gate(brake_blocking=True, m=mask(admin=False)), REPLAY), BRAKE)
 
 
 class TestHeaderContract(unittest.TestCase):
@@ -287,44 +365,67 @@ class TestHeaderContract(unittest.TestCase):
                      "fwApActive", "fwApNoa", "fwInWindow", "fwHandsOnTarget",
                      "fwTlsscRestoreByte", "fwDasTransform", "fwTxBlockReason",
                      "fwCanTransmitAllowed", "fwCapabilityAvailable",
-                     "fwOtaInstallState", "fwAutoparkState"):
+                     "fwBrakeState", "fwBrakeSourceBlocking", "fwAdminHoldState"):
             self.assertIn("static inline", self.pure)
             self.assertIn(name + "(", self.pure, name)
 
+    def test_no_stale_ota_autopark_pure_functions(self):
+        self.assertNotIn("fwOtaInstallState(", self.pure)
+        self.assertNotIn("fwAutoparkState(", self.pure)
+
     def test_constants_match_spec(self):
-        self.assertIn('#define FW_DAS_STATUS_ID       0x399u', self.pure)
-        self.assertIn('#define FW_OTA_STATUS_ID       0x318u', self.pure)
-        self.assertIn('#define FW_AUTOPARK_STATUS_ID  0x39Bu', self.pure)
-        for key, val in (("FW_VERSION", '"1.0.3-chassis"'),
+        for line in ("#define FW_DAS_STATUS_ID       0x399u",
+                     "#define FW_ADMIN_HOLD_ID       0x318u",
+                     "#define FW_LEGACY_BODY_DAS_ID  0x39Bu",
+                     "#define FW_BRAKE_STATUS_ID     0x145u",
+                     "#define FW_IBST_STATUS_ID      0x39Du"):
+            self.assertIn(line, self.pure, line)
+        for key, val in (("FW_VERSION", '"1.0.4-chassis"'),
                          ("TX_FRESH_MS", "25UL"), ("LINK_LIVE_MS", "3000UL"),
-                         ("OTA_COOLDOWN_MS", "3000UL"), ("AUTOPARK_COOLDOWN_MS", "2000UL"),
+                         ("ADMIN_HOLD_COOLDOWN_MS", "3000UL"),
+                         ("BRAKE_FRESH_MS", "250UL"),
+                         ("NR_FAST_PERIOD_MS", "50UL"),
+                         ("NR_FAST_MS", "5000UL"),
+                         ("NR_WAKE_GAP_MS", "6000UL"),
+                         ("NR_BUS_GAP_MS", "6000UL"),
                          ("DEADMAN_IDLE_MS", "8000UL"), ("ECHO_TTL_MS", "250UL")):
             m = re.search(r"#define\s+" + key + r"\s+(\S+)", self.config)
             self.assertIsNotNone(m, key)
             self.assertEqual(m.group(1), val, key)
+
+    def test_gate_mask_has_no_driver_switch(self):
+        body = self.pure[self.pure.find("struct FwGateMask"):]
+        body = body[:body.find("};")]
+        for field in ("enable", "bus", "fresh", "brake", "admin"):
+            self.assertIn("bool " + field, body, field)
+        self.assertNotIn("bool driver", body)
 
     def test_das_transform_calls_counter_then_checksum(self):
         body = self.pure[self.pure.find("static inline uint8_t fwDasTransform"):]
         body = body[:body.find("\n}")]
         self.assertIn("fwBumpCounter", body)
         self.assertIn("fwAdditiveChecksum(FW_DAS_STATUS_ID, out)", body)
-        self.assertIn("if (mod)", body)  # no rewrite when unchanged
+        self.assertIn("if (mod)", body)
         self.assertLess(body.find("fwBumpCounter"), body.find("fwAdditiveChecksum"))
 
     def test_tx_gate_order_matches_tested_priority(self):
         body = self.pure[self.pure.find("static inline FwBlockWhy fwTxBlockReason"):]
         body = body[:body.find("\n}")]
-        order = ["FW_BLOCK_DRIVER", "FW_BLOCK_BUS", "FW_BLOCK_FRESH",
-                 "FW_BLOCK_OTA", "FW_BLOCK_AUTOPARK", "FW_BLOCK_NONE"]
+        order = ["FW_BLOCK_DISABLED", "FW_BLOCK_DRIVER", "FW_BLOCK_BUS",
+                 "FW_BLOCK_FRESH", "FW_BLOCK_BRAKE", "FW_BLOCK_ADMIN",
+                 "FW_BLOCK_NONE"]
         idx = [body.find(x) for x in order]
         self.assertTrue(all(i >= 0 for i in idx), order)
-        self.assertEqual(idx, sorted(idx))
-        self.assertIn("cls == FW_TX_ECHO", body)
+        self.assertEqual(idx, sorted(idx), order)
 
-    def test_enum_types_present(self):
-        self.assertIn("FW_TX_ECHO = 0", self.pure)
-        self.assertIn("FW_TX_REPLAY = 1", self.pure)
-        self.assertIn("FwTxGate", self.pure)
+    def test_block_reason_enum_order(self):
+        body = self.pure[self.pure.find("enum FwBlockWhy"):]
+        body = body[:body.find("};")]
+        names = re.findall(r"FW_BLOCK_[A-Z]+", body)
+        self.assertEqual(names, ["FW_BLOCK_NONE", "FW_BLOCK_DISABLED",
+                                 "FW_BLOCK_DRIVER", "FW_BLOCK_BUS",
+                                 "FW_BLOCK_FRESH", "FW_BLOCK_BRAKE",
+                                 "FW_BLOCK_ADMIN"])
 
 
 if __name__ == "__main__":

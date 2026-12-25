@@ -2,13 +2,13 @@
 
 把 [t2can-universal-unlock](https://github.com/06066060606060/t2can-universal-unlock) 的 **Chassis 单路 CAN** 功能 + [t2can-no-reboot](https://github.com/baicyber/t2can-no-reboot) 的 0x331 补发，精简移植到 **M5Stack ATOM Lite (ESP32-PICO-D4) + Atomic CAN Base (CA-IS3050G)**，只接 **X179 的 13/14 脚（Chassis CAN，老款 Model 3/Y SOP6–SOP9）**。
 
-> 当前版本 **1.0.3-chassis**：1.0.1 修正 0x399 TSL9/ISA 计数+校验+12 s 窗口；1.0.2 加默认 `LISTEN_ONLY`、有界重试、bus-awake、能力侦听、串口异步；1.0.3 补**统一 TX 门控（每帧 rx_ms 25 ms 新鲜度 / 0x318 OTA / 0x39B Autopark）**、驱动失败重装、任务看门狗 + deadman 自动降级、配置快照、Web CSRF 与 AP 密码随机化，以及 host 纯函数单测。变更明细见 [docs/firmware-notes.md](docs/firmware-notes.md)。
+> 当前版本 **1.0.4-chassis**：1.0.1 修正 0x399 TSL9/ISA 计数+校验+12 s 窗口；1.0.2 加默认 `LISTEN_ONLY`、有界重试、bus-awake、能力侦听、串口异步；1.0.3 补统一 TX 门控、驱动失败重装、看门狗 + deadman、配置快照、Web CSRF 与 AP 密码随机化；**1.0.4 对照 T2CAN Universal v3.30.3 做语义纠偏、加 0x145 刹车互锁与门控开关（总闸/bus/fresh/brake/admin，默认全开，存 NVS）、对齐 `tlssc_replay` 补发参数**。变更明细见 [docs/firmware-notes.md](docs/firmware-notes.md)。
 
 ## 功能（全部在 Chassis 单路内闭环）
 
 | 功能 | 帧 / 位 | 说明 |
 |---|---|---|
-| TLSSC Restore + no-reboot | `0x331` | 保留高 2 位，低 6 位 → `0x1B`。缓存进 NVS（每上电最多写 1 次），60 s 窗口 @10 Hz 补发；仅在统一 TX 门控放行且总线在线（3 s 内有非自发帧）时发，车端有帧就让位；`0x331` 消失 ≥15 s 后再现视为休眠唤醒重开窗 |
+| TLSSC Restore + no-reboot | `0x331` | 保留高 2 位，低 6 位 → `0x1B`。缓存进 NVS（每上电最多写 1 次），60 s 窗口补发（**前 5 s 20 Hz、之后 10 Hz**）；仅在统一 TX 门控放行且总线在线（3 s 内有非自发帧）时发，车端有帧就让位；`0x331` 消失 >6 s 重现、任意帧静默 >6 s 恢复、或链路代次变化时重开窗 |
 | TLSSC 开关位 | `0x3FD` mux0 bit38/39 | AP 激活时置位；退出/AP 结束后补发清零帧 |
 | EU R79 绕过 | `0x3FD` mux1 bit19 清 | 另：bit47 置 1、可选 bit18 清；AP 门控 |
 | 视觉限速解除 | `0x3FD` mux1 bit49 清 | AP 门控 |
@@ -33,13 +33,15 @@
 
 > **注意**：13/14 为 Chassis 仅适用于老款 3/Y（SOP6–SOP9）。新款 Y/YL 的 X179 13/14 为空位，Chassis 已移至 X177。
 
-## 安全性与稳定性（1.0.3）
+## 安全性与稳定性（1.0.4）
 
-- 所有发送收敛到 `canSend()`，先过 `fw_pure.h` 的 `fwTxBlockReason()`：驱动就绪 → 3 s bus-awake → ECHO 帧 25 ms 新鲜度 → `0x318` OTA 安装与 3 s 冷却 → `0x39B` 自动泊车与 2 s 冷却；拦截原因在网页「安全门控」卡片可见
+- 所有发送收敛到 `canSend()`，先过 `fw_pure.h` 的 `fwTxBlockReason()`：总闸 → 驱动就绪（硬件底线）→ 3 s bus-awake → ECHO 帧 25 ms 新鲜度 → `0x145` 刹车互锁（250 ms）→ `0x318` 管理性保持与 3 s 冷却；拦截原因在网页「安全门控」卡片可见
+- **门控可配置**：网页「门控设置」卡片提供 `gate_enable`/`gate_bus`/`gate_fresh`/`gate_brake`/`gate_admin` 五个开关，默认全开并存 NVS；驱动就绪闸不提供开关（关了物理上也发不出去）
+- **1.0.4 语义纠偏**：`0x39B` 在 T2 Universal 中是 Legacy Body 上的 DAS_status 网关翻译路由（按车型 profile 选择），**不是 Autopark**，本固件只侦听不解析；`0x318` 只作通用「管理性保持」输入（字段来自 flipper，Universal 无车端 OTA 安装解析）
 - 每次上电一律 LISTEN_ONLY，若上次保存了注入开，等总线稳定观察 2 s 后才自动武装 NORMAL
 - 驱动安装失败每 1 s 重装；`esp_task_wdt` 任务看门狗；连续 8 s 无非自发帧或错误计数超阈值 → deadman 自动退回 LISTEN_ONLY
 - `cfg` 快照化（loop 写、CAN 任务读 `gCanCfg`）；Web 仅 POST + Origin + CSRF token，重启/重置需确认 token；AP 密码首次上电随机生成
-- host 侧纯函数单测：`python tests/test_fw_pure.py`（32 用例，含 C 头契约检查）
+- host 侧纯函数单测：`python tests/test_fw_pure.py`（**43 用例**，含 C 头契约检查；覆盖门控开关、刹车新鲜度与 fail-closed 顺序）
 
 ## 构建
 
@@ -56,14 +58,14 @@ arduino-cli compile --fqbn esp32:esp32:m5stack-atom --warnings all atom-chassis-
 
 | 文件 | 大小 | 烧录地址 |
 |---|---|---|
-| `firmware/atom-chassis-fw-1.0.3-merged.bin` | 878,400 B | `0x0`（推荐） |
-| `firmware/atom-chassis-fw-1.0.3.bin` | 812,864 B | `0x10000` |
+| `firmware/atom-chassis-fw-1.0.4-merged.bin` | 881,072 B | `0x0`（推荐） |
+| `firmware/atom-chassis-fw-1.0.4.bin` | 815,536 B | `0x10000` |
 
 ```bash
-esptool.py --chip esp32 --baud 460800 write_flash 0x0 firmware/atom-chassis-fw-1.0.3-merged.bin
+esptool.py --chip esp32 --baud 460800 write_flash 0x0 firmware/atom-chassis-fw-1.0.4-merged.bin
 ```
 
-占用：Flash 61%（806,285 B）、RAM 14%（47,248 B）。SHA-256：app `71f7e257…3581902d8`、merged `0c6bab76…7d0fa8472`。
+占用：Flash 61%（808,965 B）、RAM 14%（47,296 B）。SHA-256：app `4412e7d5…70b1d8a`、merged `11d45b69…25b9169f`。
 
 ## 操作
 
@@ -79,16 +81,16 @@ esptool.py --chip esp32 --baud 460800 write_flash 0x0 firmware/atom-chassis-fw-1
 atom-chassis-fw/        固件源码（Arduino 草图）
   atom-chassis-fw.ino   入口：按键、灯、任务启动
   config.h              引脚、窗口与版本
-  can_link.h            TWAI 驱动、统一 TX 门控、重试/清队列、回显过滤、看门狗、deadman
-  fw_pure.h             纯函数（校验和/计数器/新鲜度/门控/能力），固件与 host 单测共用
+  can_link.h            TWAI 驱动、统一 TX 门控 + 可配置开关、刹车源、重试/清队列、回显过滤、看门狗、deadman
+  fw_pure.h             纯函数（校验和/计数器/新鲜度/门控/刹车/能力），固件与 host 单测共用
   features.h            逐帧改写/门控 + no-reboot
   settings.*            NVS 读写、配置快照、运行统计
   web.h / web_ui.h      Web 服务与 gzip 页面
   web/shell.html        页面骨架
   web/index.html        合成后的页面
   tools/                build_web.py 与 web_app.js
-firmware/               预编译 bin（1.0.0 / 1.0.1 / 1.0.2 / 1.0.3）
-tests/                  host 纯函数单测（test_fw_pure.py，32 用例）
+firmware/               预编译 bin（1.0.0 / 1.0.1 / 1.0.2 / 1.0.3 / 1.0.4）
+tests/                  host 纯函数单测（test_fw_pure.py，43 用例）
 docs/                   核对说明、操作指南、接线图
 atom-chassis-webui.html 1.0.0 时期的网页原型（mock 数据，已过时）
 ```
@@ -99,7 +101,7 @@ atom-chassis-webui.html 1.0.0 时期的网页原型（mock 数据，已过时）
 - TSL9 是整帧克隆实现，未含 T2 的多级 TX 队列；R79 未做手动驾驶/Summon 暂停与多段重试
 - ULC Snooze 为 30 s 定时保持；TLSSC 未做高速/NOA 门控
 - 发送为 3 档有界重试（5/15/30 ms），非 T2 的 2 ms/150 ms/340 ms 多段时序屏障；无 OTA 升级、无抓包/blackbox、无登录鉴权（POST + Origin + CSRF + AP WPA2）
-- `0x318` / `0x39B` 的位布局与 `0x3FD` / `0x3F8` / `0x331` 是否有 counter/CRC 未经实车抓包确认；缺帧时对应门控不误触发（fail-closed）
+- `0x318` 管理性保持、`0x145` 刹车位布局与 `0x39D` IBST_status 均未经实车抓包确认（0x39D 只计数不参与阻塞）；`0x3FD` / `0x3F8` / `0x331` 是否有 counter/CRC 亦未确认；缺帧时对应门控不误触发（fail-closed）
 
 ## 致谢
 

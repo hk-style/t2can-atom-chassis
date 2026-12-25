@@ -11,9 +11,14 @@
 //   已删除：0x370 扭矩 Nag / 0x257 车速 / 0x129 转向（T2 中属 Party CAN A，不在本路）
 //
 // 1.0.3 安全层：
-//   统一 TX 门控（每帧 rx_ms 25 ms 新鲜度 / 0x318 OTA / 0x39B Autopark / 3 s bus-awake）
-//   驱动安装失败自动重装、任务看门狗、deadman 自动退回 LISTEN_ONLY
+//   统一 TX 门控、驱动安装失败自动重装、任务看门狗、deadman 自动退回 LISTEN_ONLY
 //   配置快照（loop 写 cfg、CAN 任务读 gCanCfg）、Web CSRF + 仅 POST、AP 密码随机化
+// 1.0.4（对照 T2CAN Universal v3.30.3）：
+//   门控可配置（总闸 / bus / fresh / brake / admin 五个开关，默认全开，存 NVS）
+//   0x145 刹车互锁（250 ms 新鲜度，stale 源 fail-closed）；0x318 降级为"管理性保持"
+//   0x39B 纠偏为 Legacy Body DAS_status 路由侦听（不再当 Autopark 解析）
+//   no-reboot 补发前 5 s 20 Hz / 6 s 休眠唤醒 / epoch 变化重开窗
+//   驱动卸载容忍 0x102（v3.26.2）、NVS 写失败保留 dirty 重试（v3.28.2）
 //
 // 交互：
 //   G39 短按  → 切换 CAN 注入（写入 NVS）

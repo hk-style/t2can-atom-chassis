@@ -120,10 +120,17 @@ float nrLeftSec(uint32_t now) {
 }
 
 static uint32_t nrLastTryMs = 0;   // 只受 gNrMux 保护：失败后按节流再试
+static uint32_t nrLastEpoch = 0;   // 1.0.4：链路代次变化 → 重开窗
 
 static void nrTick(uint32_t now) {
   if (!gCanCfg.inject || !gCanCfg.tlssc_restore || !gCanCfg.no_reboot) return;
   if (!nrValid) return;
+  // 1.0.4（tlssc_replay.h）：CAR 侧 TX epoch / 恢复计数变化 → 重新开窗
+  if (nrLastEpoch == 0 || nrLastEpoch != gLinkEpoch) {
+    nrLastEpoch = gLinkEpoch;
+    nrArmWindow(now, 0);
+    logEvent(1, "链路代次 %lu → 重开 60 s 补发窗口", (unsigned long)gLinkEpoch);
+  }
   // 总线不在线（休眠 / 线束未接 / 无其它节点）绝不盲发，避免错误计数堆到 BUS-OFF
   if (!canLinkLive(now)) return;
   if (nrLastStockMs && (uint32_t)(now - nrLastStockMs) < CAN_STOCK_FRESH_MS) return;  // 车自己在发 → 让位
@@ -132,11 +139,14 @@ static void nrTick(uint32_t now) {
   uint8_t n;
   bool go = false;
   portENTER_CRITICAL(&gNrMux);
+  // 1.0.4：开窗后前 5 s 以 20 Hz 补发，保证车机启动读配置时总线上已有帧
+  const uint32_t period = (uint32_t)(now - nrWinStartMs) < NR_FAST_MS
+                              ? NR_FAST_PERIOD_MS : NR_PERIOD_MS;
   if (nrWinEndMs != 0 && (int32_t)(now - nrWinEndMs) < 0 &&
       (int32_t)(now - nrWinStartMs) >= 0 &&
       nrBurst < NR_MAX_FRAMES &&
-      (uint32_t)(now - nrLastTxMs) >= NR_PERIOD_MS &&
-      (uint32_t)(now - nrLastTryMs) >= NR_PERIOD_MS) {
+      (uint32_t)(now - nrLastTxMs) >= period &&
+      (uint32_t)(now - nrLastTryMs) >= period) {
     memcpy(buf, nrFrame, 8);
     n = nrLen;
     nrLastTryMs = now;      // 先占“尝试节流”，失败不推进 nrLastTxMs / nrBurst
@@ -145,7 +155,7 @@ static void nrTick(uint32_t now) {
   portEXIT_CRITICAL(&gNrMux);
   if (!go) return;
 
-  // REPLAY 类：不要求 25 ms 帧新鲜度，但仍要过统一 TX 门控（OTA / Autopark / bus-awake）
+  // REPLAY 类：不要求 25 ms 帧新鲜度，但仍要过统一 TX 门控（刹车 / 管理性保持 / bus-awake）
   if (canSend(0x331, buf, n, FW_TX_REPLAY)) {
     portENTER_CRITICAL(&gNrMux);
     nrLastTxMs = now;       // 只有发送成功才算一个周期
@@ -164,7 +174,7 @@ static void handle331(const twai_message_t &f, uint32_t now) {
   patched[0] = p0;
   rt.c331Raw = f.data[0];
 
-  // 休眠唤醒：0x331 消失 >15 s 后重现 → 车机 MCU 重读配置，重新开窗
+  // 1.0.4：休眠唤醒 —— 0x331 消失 >6 s 后重现 → 车机 MCU 重读配置，重新开窗
   if (nrLastStockMs && (uint32_t)(now - nrLastStockMs) >= NR_WAKE_GAP_MS) {
     if (gCanCfg.inject && gCanCfg.tlssc_restore && gCanCfg.no_reboot) {
       nrArmWindow(now, 0);
@@ -330,12 +340,31 @@ static void handle118(const twai_message_t &f) {
 // ═════════════════════════════════════════════════════════════
 // 分发
 // ═════════════════════════════════════════════════════════════
+// 1.0.4（v3.29.1）：0x145 ESP_status 的 driverBrakeApply，byte3 bits5..6，
+// 只解 8 字节标准帧；1=released / 2=applied / 0,3=invalid（归一为 3）。
+// st==0 保留给"从未观察到此源"，这样单路/缺帧时不会被误杀；
+// 一旦观察过，applied / invalid / stale 都保持 fail-closed。
+static void brakeObserve145(const twai_message_t &f, uint32_t now) {
+  if (f.data_length_code != 8) return;
+  const uint8_t st = fwBrakeState(f.data[3]);
+  gBrakeSrc[0].st = (uint8_t)(st == 0u ? 3u : st);
+  gBrakeSrc[0].ms = now;
+}
+
 static void canHandleFrame(const twai_message_t &f, uint32_t rxMs) {
   const uint32_t now = rxMs;          // 每帧 rx_ms：由 canTask 在出队时打上
   // 上电 1.5 s 内只收不处理：等收发器与总线电平稳定
   if ((uint32_t)(now - gBootMs) < CAN_BOOT_SETTLE_MS) return;
   // 过滤自己刚发出的帧（TWAI NORMAL 模式会自收；每个 TX 指纹只吞一次）
   if (echoSeen(f.identifier, f.data, f.data_length_code, now)) return;
+
+  // 1.0.4（tlssc_replay.h）：任意 CAN B 帧静默 >6 s 后恢复（整车唤醒）→ 重开窗
+  if (rt.stockRxMs != 0 && (uint32_t)(now - rt.stockRxMs) >= NR_BUS_GAP_MS &&
+      gCanCfg.inject && gCanCfg.tlssc_restore && gCanCfg.no_reboot) {
+    nrArmWindow(now, 0);
+    logEvent(1, "总线静默 %lu s 后恢复 → 重开 60 s 补发窗口",
+             (unsigned long)(NR_BUS_GAP_MS / 1000UL));
+  }
   rt.stockRxMs = now;                 // 真实外部帧 → 总线在线 / TX 门控输入
 
   switch (f.identifier) {
@@ -344,28 +373,26 @@ static void canHandleFrame(const twai_message_t &f, uint32_t rxMs) {
     case 0x3F8: rt.seen3f8++; handle3F8(f, now); break;
     case 0x399: rt.seen399++; handle399(f, now); break;
     case 0x118: rt.seen118++; handle118(f); break;
-    // 1.0.3：OTA 安装状态（0x318 byte6 bits0-1）→ 安装期间与冷却期全线停发
+    // 1.0.4 语义纠偏：0x318 只作通用"管理性保持"输入（字段来自 flipper，
+    // T2CAN Universal 中没有车端 OTA 安装状态解析），不再声称 OTA 安装检测。
     case 0x318: {
       rt.seen318++;
       if (f.data_length_code >= 7) {
-        const uint8_t st = fwOtaInstallState(f.data[6]);
-        if (st) { gOtaInstalling = true; gOtaMs = now; }
-        else gOtaInstalling = false;
-        rt.otaInstalling = gOtaInstalling;
+        if (fwAdminHoldState(f.data[6])) { gAdminHold = true; gAdminMs = now; }
+        else gAdminHold = false;
+        rt.adminHold = gAdminHold;
       }
       break;
     }
-    // 1.0.3：自动泊车（0x39B byte3 bits0-2）→ 泊车期间与冷却期全线停发
-    case 0x39B: {
-      rt.seen39b++;
-      if (f.data_length_code >= 4) {
-        const uint8_t st = fwAutoparkState(f.data[3]);
-        if (st) { gAutoparkActive = true; gAutoparkMs = now; }
-        else gAutoparkActive = false;
-        rt.autoparkActive = gAutoparkActive;
-      }
-      break;
-    }
+    // 1.0.4 语义纠偏：0x39B 在 Universal 中是 Legacy Body CAN A 上
+    // DAS_status 的网关翻译路由（按车型 profile 选择），不是 Autopark 状态。
+    // 本单路固件只做能力侦听，不解析其位、不参与 TX 门控。
+    case 0x39B: rt.seen39b++; break;
+    // 1.0.4：刹车互锁（v3.29.1）
+    case 0x145: rt.seen145++; brakeObserve145(f, now); break;
+    // 0x39D IBST_status 位布局未经实车确认 → 只侦听计数，不作为阻塞源，
+    // 避免错误解析造成假拦截；抓包确认后再填 gBrakeSrc[1]。
+    case 0x39D: rt.seen39d++; break;
     // 能力侦听：本路不处理的帧也统计“是否出现”，供网页判断此 tap 可用性
     case 0x370: rt.seen370++; break;
     case 0x257: rt.seen257++; break;

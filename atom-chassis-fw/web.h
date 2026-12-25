@@ -103,19 +103,28 @@ static String stateJson() {
   s += "\"seen39b\":"; s += String((unsigned long)rt.seen39b); s += ',';
   s += "\"seen257\":"; s += String((unsigned long)rt.seen257); s += ',';
   s += "\"seen129\":"; s += String((unsigned long)rt.seen129); s += ',';
+  s += "\"seen145\":"; s += String((unsigned long)rt.seen145); s += ',';
+  s += "\"seen39d\":"; s += String((unsigned long)rt.seen39d); s += ',';
   s += "\"gear\":\""; s += (char)rt.gear; s += "\",";
   s += "\"das\":"; s += String((unsigned long)rt.apState); s += ',';
-  // 1.0.3：安全层状态
+  // 1.0.3 安全层状态 / 1.0.4 门控开关与语义纠偏
   s += "\"armed\":"; s += (gTwaiNormal ? "true" : "false"); s += ',';
   s += "\"csrf\":\""; s += gCsrf; s += "\",";
   s += "\"ap_pass\":\""; s += gApPass; s += "\",";
-  s += "\"ota_installing\":"; s += (rt.otaInstalling ? "true" : "false"); s += ',';
-  s += "\"autopark_active\":"; s += (rt.autoparkActive ? "true" : "false"); s += ',';
+  s += "\"admin_hold\":"; s += (rt.adminHold ? "true" : "false"); s += ',';
+  s += "\"brake_blocking\":"; s += (rt.brakeBlocking ? "true" : "false"); s += ',';
+  s += "\"brake_source\":"; s += String((unsigned)rt.brakeSource); s += ',';
   s += "\"tx_block_driver\":"; s += String((unsigned long)rt.txBlockDriver); s += ',';
   s += "\"tx_block_bus\":"; s += String((unsigned long)rt.txBlockBus); s += ',';
   s += "\"tx_block_fresh\":"; s += String((unsigned long)rt.txBlockFresh); s += ',';
-  s += "\"tx_block_ota\":"; s += String((unsigned long)rt.txBlockOta); s += ',';
-  s += "\"tx_block_auto\":"; s += String((unsigned long)rt.txBlockAuto); s += ',';
+  s += "\"tx_block_brake\":"; s += String((unsigned long)rt.txBlockBrake); s += ',';
+  s += "\"tx_block_admin\":"; s += String((unsigned long)rt.txBlockAdmin); s += ',';
+  s += "\"tx_block_disabled\":"; s += String((unsigned long)rt.txBlockDisabled); s += ',';
+  s += "\"gate_enable\":"; s += (cfg.gate_enable ? "true" : "false"); s += ',';
+  s += "\"gate_bus\":"; s += (cfg.gate_bus ? "true" : "false"); s += ',';
+  s += "\"gate_fresh\":"; s += (cfg.gate_fresh ? "true" : "false"); s += ',';
+  s += "\"gate_brake\":"; s += (cfg.gate_brake ? "true" : "false"); s += ',';
+  s += "\"gate_admin\":"; s += (cfg.gate_admin ? "true" : "false"); s += ',';
   s += "\"rx_queue_high\":"; s += String((unsigned long)rt.rxQueueHigh); s += ',';
   s += "\"install_fail\":"; s += String((unsigned long)rt.installFail); s += ',';
   s += "\"deadman_trips\":"; s += String((unsigned long)rt.deadmanTrips); s += ',';
@@ -207,6 +216,16 @@ static bool applySetting(const String &k, const String &v) {
   } else if (k == "ap_pass") {
     if (!apPassSet(v.c_str())) return false;
     logEvent(1, "AP 密码已更新（下次开 AP 生效）");
+  } else if (k == "gate_enable" || k == "gate_bus" || k == "gate_fresh" ||
+             k == "gate_brake" || k == "gate_admin") {
+    bool *slot = k == "gate_enable" ? &cfg.gate_enable :
+                 k == "gate_bus"    ? &cfg.gate_bus :
+                 k == "gate_fresh"  ? &cfg.gate_fresh :
+                 k == "gate_brake"  ? &cfg.gate_brake : &cfg.gate_admin;
+    if (*slot != b) {
+      *slot = b;
+      logEvent(b ? 1 : 0, "门控 %s %s", k.c_str(), b ? "ON" : "OFF");
+    }
   } else {
     return false;
   }

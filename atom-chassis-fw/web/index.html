@@ -150,7 +150,7 @@ footer b{color:var(--tx2);font-weight:600}
       <span class="dot" id="dot"></span>
       <div>
         <div class="t1">ATOM · Chassis CAN</div>
-        <div class="t2" id="subline">X179 13/14 · 500 kbps · fw 1.0.3-chassis</div>
+        <div class="t2" id="subline">X179 13/14 · 500 kbps · fw 1.0.4-chassis</div>
       </div>
     </div>
     <span class="pill" id="pillMode">LISTEN ONLY</span>
@@ -351,28 +351,62 @@ footer b{color:var(--tx2);font-weight:600}
       <span class="chip" id="cap3fd">0x3FD <b>0</b></span>
       <span class="chip" id="cap3f8">0x3F8 <b>0</b></span>
       <span class="chip" id="cap118">0x118 <b>0</b></span>
+      <span class="chip" id="cap145">0x145 <b>0</b></span>
       <span class="chip" id="cap318">0x318 <b>0</b></span>
       <span class="chip" id="cap370">0x370 <b>0</b></span>
       <span class="chip" id="cap39b">0x39B <b>0</b></span>
+      <span class="chip" id="cap39d">0x39D <b>0</b></span>
       <span class="chip" id="cap257">0x257 <b>0</b></span>
       <span class="chip" id="cap129">0x129 <b>0</b></span>
     </div>
-    <p class="note">绿色 = 本次上电已收到过该帧。0x318 / 0x39B 用于 TX 门控；0x370 / 0x257 / 0x129 只侦听不处理（T2 中属 Party/Body，本路通常为 0）。功能只在对应原帧出现时才动作，缺帧自动不生效。</p>
+    <p class="note">绿色 = 本次上电已收到过该帧。<b>0x145</b> 用于刹车互锁、<b>0x318</b> 用于管理性保持；<b>0x39B</b> 在 T2 Universal 中是 Legacy Body 上的 DAS_status 网关翻译路由（非自动泊车），本固件只侦听、不解析；<b>0x39D</b> IBST_status 位布局未经实车确认，仅计数。0x370 / 0x257 / 0x129 属 Party/Body，本路通常为 0。功能只在对应原帧出现时才动作，缺帧自动不生效。</p>
   </section>
 
   <!-- ── 1.0.3 安全门控 ── -->
   <section class="card" id="cardSec">
-    <div class="card-h"><h2>安全门控</h2><span class="hint">1.0.3 · 统一 TX 准入</span></div>
+    <div class="card-h"><h2>安全门控</h2><span class="hint">1.0.4 · 统一 TX 准入</span></div>
     <div class="chips">
       <span class="chip" id="secArmed">驱动 <b>—</b></span>
-      <span class="chip" id="secOta">OTA <b>—</b></span>
-      <span class="chip" id="secAp">自动泊车 <b>—</b></span>
+      <span class="chip" id="secAdmin">管理性保持 <b>—</b></span>
+      <span class="chip" id="secBrake">刹车互锁 <b>—</b></span>
       <span class="chip" id="secBlocks">拦截 <b>0</b></span>
       <span class="chip" id="secQueue">RX 积压 <b>0</b></span>
       <span class="chip" id="secFail">安装失败 <b>0</b></span>
       <span class="chip" id="secDead">deadman <b>0</b></span>
     </div>
-    <p class="note" id="secNote">发送前统一检查：驱动就绪、3 s bus-awake、ECHO 帧 25 ms 新鲜度、0x318 OTA 安装与 3 s 冷却、0x39B 自动泊车与 2 s 冷却；任一不满足即丢弃并计入拦截原因（鼠标悬停「拦截」看明细）。连续 8 s 无非自发帧或错误计数超阈值，自动退回 LISTEN_ONLY。</p>
+    <p class="note" id="secNote">发送前统一检查：驱动就绪（硬件底线，不可关）、3 s bus-awake、ECHO 帧 25 ms 新鲜度、0x145 刹车互锁（250 ms 新鲜度）、0x318 管理性保持与 3 s 冷却；任一不满足即丢弃并计入拦截原因（悬停「拦截」看明细）。可在下方「门控设置」里逐闸开关。连续 8 s 无非自发帧或错误计数超阈值，自动退回 LISTEN_ONLY。</p>
+  </section>
+
+
+  <!-- ── 1.0.4 门控设置（每道闸独立开关） ── -->
+  <section class="card" id="cardGateCfg">
+    <div class="card-h"><h2>门控设置</h2><span class="hint">默认全开 · 存 NVS</span></div>
+    <div class="row">
+      <div class="rl"><div class="rn">门控总闸</div>
+        <div class="rd">关闭后全线静默（仍可收帧）；优先级高于其它所有闸。用于台架抓包时临时禁发。</div></div>
+      <label class="sw"><input type="checkbox" data-key="gate_enable"><i></i></label>
+    </div>
+    <div class="row">
+      <div class="rl"><div class="rn">总线在线（3 s bus-awake）</div>
+        <div class="rd">要求最近 3 s 收到过非自发帧。关闭后冷车/断线也会发帧，可能把 TWAI 推到 BUS-OFF。</div></div>
+      <label class="sw"><input type="checkbox" data-key="gate_bus"><i></i></label>
+    </div>
+    <div class="row">
+      <div class="rl"><div class="rn">每帧新鲜度（25 ms）</div>
+        <div class="rd">ECHO 类发送要求原帧出队后 25 ms 内发出；关闭后 RX 队列积压时可能用过期模板发帧。</div></div>
+      <label class="sw"><input type="checkbox" data-key="gate_fresh"><i></i></label>
+    </div>
+    <div class="row">
+      <div class="rl"><div class="rn">刹车互锁（0x145）</div>
+        <div class="rd">按 T2 Universal v3.29.1 解 byte3 bits5-6，250 ms 新鲜度；applied / invalid / 过期都停发。位布局未经实车确认。</div></div>
+      <label class="sw"><input type="checkbox" data-key="gate_brake"><i></i></label>
+    </div>
+    <div class="row">
+      <div class="rl"><div class="rn">管理性保持（0x318）</div>
+        <div class="rd">0x318 byte6 bits0-1 非零时停发并冷却 3 s。字段定义来自 flipper，T2 Universal 中无车端 OTA 安装解析，未经实车确认。</div></div>
+      <label class="sw"><input type="checkbox" data-key="gate_admin"><i></i></label>
+    </div>
+    <p class="note">「驱动就绪」闸是硬件底线，不提供开关：驱动没装好时 twai_transmit 本身也发不出去。关闭任一闸都会削弱安全边界，建议只在台架/自有车辆封闭场地上做对照实验。</p>
   </section>
 
   <!-- ── 遥测 ── -->
@@ -582,16 +616,18 @@ footer b{color:var(--tx2);font-weight:600}
     /* 1.0.3：安全门控 */
     $("secArmed").className = "chip" + (S.armed ? " warn" : " good");
     $("secArmed").innerHTML = "驱动 <b>" + (S.armed ? "NORMAL" : "LISTEN_ONLY") + "</b>";
-    $("secOta").className = "chip" + (S.ota_installing ? " warn" : "");
-    $("secOta").innerHTML = "OTA <b>" + (S.ota_installing ? "安装中" : "空闲") + "</b>";
-    $("secAp").className = "chip" + (S.autopark_active ? " warn" : "");
-    $("secAp").innerHTML = "自动泊车 <b>" + (S.autopark_active ? "激活" : "空闲") + "</b>";
+    $("secAdmin").className = "chip" + (S.admin_hold ? " warn" : "");
+    $("secAdmin").innerHTML = "管理性保持 <b>" + (S.admin_hold ? "保持中" : "空闲") + "</b>";
+    $("secBrake").className = "chip" + (S.brake_blocking ? " warn" : " good");
+    $("secBrake").innerHTML = "刹车互锁 <b>" + (S.brake_blocking ? "阻塞" : "放行") + "</b>";
+    $("secBrake").title = "源=" + (S.brake_source === 1 ? "0x145" : S.brake_source === 2 ? "0x39D" : "无") + " · 0x39D 仅侦听";
     const bd = S.tx_block_driver || 0, bb = S.tx_block_bus || 0, bf = S.tx_block_fresh || 0,
-          bo = S.tx_block_ota || 0, ba = S.tx_block_auto || 0;
-    const blocks = bd + bb + bf + bo + ba;
+          bk = S.tx_block_brake || 0, ba = S.tx_block_admin || 0, bx = S.tx_block_disabled || 0;
+    const blocks = bd + bb + bf + bk + ba + bx;
     $("secBlocks").className = "chip" + (blocks > 0 ? " warn" : "");
     $("secBlocks").innerHTML = "拦截 <b>" + blocks + "</b>";
-    $("secBlocks").title = "driver=" + bd + " bus=" + bb + " fresh=" + bf + " ota=" + bo + " autopark=" + ba;
+    $("secBlocks").title = "driver=" + bd + " bus=" + bb + " fresh=" + bf +
+      " brake=" + bk + " admin=" + ba + " disabled=" + bx;
     $("secQueue").innerHTML = "RX 积压 <b>" + (S.rx_queue_high || 0) + "</b>";
     $("secFail").innerHTML = "安装失败 <b>" + (S.install_fail || 0) + "</b>";
     $("secDead").className = "chip" + ((S.deadman_trips || 0) > 0 ? " warn" : "");
@@ -599,7 +635,8 @@ footer b{color:var(--tx2);font-weight:600}
     $("apPassTxt").textContent = S.ap_pass || "—";
 
     [["cap331","seen331","0x331"],["cap399","seen399","0x399"],["cap3fd","seen3fd","0x3FD"],
-     ["cap3f8","seen3f8","0x3F8"],["cap118","seen118","0x118"],["cap318","seen318","0x318"],
+     ["cap3f8","seen3f8","0x3F8"],["cap118","seen118","0x118"],["cap145","seen145","0x145"],
+     ["cap318","seen318","0x318"],["cap39d","seen39d","0x39D"],
      ["cap370","seen370","0x370"],["cap39b","seen39b","0x39B"],["cap257","seen257","0x257"],
      ["cap129","seen129","0x129"]
     ].forEach(function(cap){

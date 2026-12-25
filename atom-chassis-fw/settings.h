@@ -23,6 +23,12 @@ struct Settings {
   bool handsoff         = false;  // 0x3F8 bit14
   uint8_t ulc           = 0;      // 0 STOCK / 1 STD / 2 AGGR / 3 MAD MAX
   bool ulc_snooze       = false;  // 0x3FD mux1 bit36（NOA 门控，30 s 自动结束）
+  // 1.0.4：门控开关（默认全开；driver 闸是硬件底线，不提供开关）
+  bool gate_enable      = true;   // 总闸：false → 全线静默（仍可收帧）
+  bool gate_bus         = true;   // 3 s bus-awake
+  bool gate_fresh       = true;   // ECHO 帧 25 ms 新鲜度
+  bool gate_brake       = true;   // 0x145 / 0x39D 刹车互锁
+  bool gate_admin       = true;   // 0x318 管理性保持
 };
 
 struct EventLog {
@@ -49,15 +55,18 @@ struct Runtime {
   // 能力侦听：各 ID 累计收到的非自发帧数（只增计数，不参与逻辑）
   volatile uint32_t seen331 = 0, seen399 = 0, seen3fd = 0, seen3f8 = 0, seen118 = 0;
   volatile uint32_t seen370 = 0, seen39b = 0, seen257 = 0, seen129 = 0, seen318 = 0;
+  volatile uint32_t seen145 = 0, seen39d = 0;   // 1.0.4 刹车源能力侦听
   volatile uint32_t nrWrites = 0;     // 0x331 缓存落盘次数（每上电最多 1 次）
   volatile uint32_t lastRxMs = 0;
   volatile uint32_t nrSent = 0;
   volatile uint32_t burstAtMs = 0;   // 最近一次手动/自动开窗时间
-  // 1.0.3：TX 门控拦截原因、链路健康
+  // 1.0.3：TX 门控拦截原因、链路健康；1.0.4 改语义 + 增刹车/总闸
   volatile uint32_t txBlockDriver = 0, txBlockBus = 0, txBlockFresh = 0;
-  volatile uint32_t txBlockOta = 0, txBlockAuto = 0;
+  volatile uint32_t txBlockBrake = 0, txBlockAdmin = 0, txBlockDisabled = 0;
   volatile uint32_t rxQueueHigh = 0, installFail = 0, deadmanTrips = 0;
-  volatile bool otaInstalling = false, autoparkActive = false;
+  volatile bool adminHold = false;        // 0x318 管理性保持（原 otaInstalling）
+  volatile bool brakeBlocking = false;    // 任一已观察刹车源 applied / invalid / stale
+  volatile uint8_t brakeSource = 0;       // 0 无 / 1 0x145 / 2 0x39D
 };
 
 extern Settings cfg;        // 仅 loop 任务写

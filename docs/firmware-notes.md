@@ -1,4 +1,4 @@
-# 固件调整说明（1.0.3-chassis）
+# 固件调整说明（1.0.4-chassis）
 
 适用硬件：**M5Stack ATOM Lite（ESP32-PICO-D4）+ Atomic CAN Base（CA-IS3050G）**，只接一路 **Chassis CAN（X179 13/14，老款 Model 3/Y SOP6–SOP9）**，500 kbps。
 来源工程：`06066060606060/t2can-universal-unlock` v3.30.3（下称 T2）的 `can_runtime.h` / `vehicle_logic.h` / `can_core.h` / `*_pure.h`；`baicyber/t2can-no-reboot` 的补发思路；`hypery11/flipper-tesla-fsd` 仅作对照。
@@ -63,21 +63,58 @@
 | 帧完整性 | 0x334/0x249/0x293/0x399/0x370 均 counter+CRC/加和 | 同 T2 | 同 | 仅 `0x399` 经 `fwDasTransform()` 重算 counter+校验；0x3FD/0x3F8/0x331 未做（未经抓包确认） |
 | 双核状态 | `t2can_core_state.h` 原子/快照 | 同 T2 | 双路独立 | `gCfgMux` + `gCanCfg` 快照 + volatile 单字段 |
 | 抓包 / 可观测 | USB 抓包 + 溢出计数 + `VALIDATION.md` / `test/` | 同 T2 + 研究抓取 | SD 卡抓包回放 | 8 条环形日志 + 能力侦听 + 门控拦截计数 + `rx_queue_high` |
-| 单测 | host 侧 70 Python / 38 C++ / 22 JS 套件 | 同 T2 | — | `tests/test_fw_pure.py`（32 用例，Python 参考实现 + C 头契约检查） |
+| 单测 | host 侧 70 Python / 38 C++ / 22 JS 套件 | 同 T2 | — | `tests/test_fw_pure.py`（1.0.3 时 32 用例 → 1.0.4 扩到 43 用例） |
 
 > 注：评审建议的 `canTransmitAllowed()` 是**目标接口名**，T2 v3.30.3 源码里没有这个确切函数，对应的是散在各处的门控；本固件用 `fwTxBlockReason()` 统一实现等价判定。
 
 ### host 单测
 
-`tests/test_fw_pure.py`（`python tests/test_fw_pure.py`）共 32 用例：校验和/计数器（含回绕、低 4 位保留）、`fwDasTransform` 的序列/窗口/ISA 独立/只加一次 counter、新鲜度 24/25/26 ms 与 uint32 时钟回绕、AP/NOA 门控、能力 fail-closed、TX 门控的 ECHO/REPLAY 分类与冷却期、fail-closed 判定顺序、以及 C 头契约检查（常量、纯函数存在、`fwDasTransform` 先 counter 后 checksum、`fwTxBlockReason` 拦截顺序）。本机无 host C++ 编译器，故采用「Python 参考实现 + 头文件源码契约」双保险；C 头语法由 arduino-cli 编译覆盖。
+`tests/test_fw_pure.py`（`python tests/test_fw_pure.py`）共 **43 用例**：校验和/计数器（含回绕、低 4 位保留）、`fwDasTransform` 的序列/窗口/ISA 独立/只加一次 counter、新鲜度 24/25/26 ms 与 uint32 时钟回绕、AP/NOA 门控、能力 fail-closed、TX 门控的 ECHO/REPLAY 分类与冷却期、fail-closed 判定顺序、以及 C 头契约检查（常量、纯函数存在、`fwDasTransform` 先 counter 后 checksum、`fwTxBlockReason` 拦截顺序）、1.0.4 新增的门控开关独立性与刹车新鲜度）。本机无 host C++ 编译器，故采用「Python 参考实现 + 头文件源码契约」双保险；C 头语法由 arduino-cli 编译覆盖。
 
-### 1.0.3 仍未做（需抓包 / 硬件 / 属 P2）
+### 1.0.3 时的未做项（1.0.4 处理情况见 §零之四）
 
-- `0x318` OTA 安装状态、`0x39B` 自动泊车的位布局按 flipper/T2 字段定义解析，**未经实车确认**；该帧不存在时门控不会误触发。
+- ~~`0x318` OTA 安装状态、`0x39B` 自动泊车的位布局按 flipper/T2 字段定义解析~~ → **1.0.4 已语义纠偏**：0x39B 不再解析，0x318 降级为管理性保持。
 - `0x3FD` / `0x3F8` / `0x331` 是否带 counter/CRC 未经抓包确认（0x399 那个坑可能重演）。
 - T2 的 2 ms 等待 / 150 ms 静默 / 340 ms 硬截止多段时序屏障、TX barrier 与紧急 flush 未移植。
 - P2：`0x334` 加速模式、`0x3F8` bit40/41 RHD、FSD bit46/60 主开关、HW4 `0x398` 分流、WebSocket / blackbox / loop_health / OTA 回滚。
 - 0x370 扭矩 Nag 保持删除（属 Party 总线）；要恢复需改接 Party 2/3 并做完整 Mode H 门控。
+
+---
+
+## 零之四、1.0.4 对照 T2CAN Universal 架构的同步
+
+上游基准：`06066060606060/t2can-universal-unlock` v3.30.3（`7463e08`，GPL-3.0）及其 `prerealease` v3.30.5。核对来源为 `/tmp/t2repo`（v3.30.3 源码 + 174 KB `CHANGELOG.md`）与上游 README/CHANGELOG。**结论：不需要架构级重构**，1.0.3 已与 Universal 的 Pure/Runtime 分离、fail-closed 起步、3 s stock freshness、TX barrier/epoch、ISA/DMS/Visual 独立化、有界队列日志对齐；真正需要动的是语义错位与几处可低成本借过来的门控。
+
+### 已落地的四类
+
+| 项 | 处理 | 上游依据 |
+|---|---|---|
+| **语义纠偏（最关键）** | `0x39B` 从「Autopark 状态」改为 **Legacy Body CAN A 上 DAS_status 的网关翻译路由侦听**（只计数、不解析、不参与门控）；`0x318` 从「车端 OTA 安装」降级为**通用管理性保持**输入并标注「字段来自 flipper，Universal 无对应解析」；`fwOtaInstallState`/`fwAutoparkState` 改为 `fwAdminHoldState`，`FW_BLOCK_OTA`/`FW_BLOCK_AUTOPARK` 改为 `FW_BLOCK_BRAKE`/`FW_BLOCK_ADMIN` | `can_core.h:1715` `expectedId = legacyBody39BRoute ? 0x39B : 0x399`；`vehicle_profile.h:167`；v3.27.0「ISA uses Chassis CAN B 0x399 on every valid Standard topology」；v3.28.3 的 OTA 指**固件自身**升级 |
+| **0x145 刹车互锁** | `ESP_status 0x145` byte3 bits5..6 解 `driverBrakeApply`（1=released / 2=applied / 0,3=invalid），**250 ms 新鲜度**；`gBrakeSrc[2]` 双源独立记录，一个源的 applied/invalid 不能被另一源清掉，只能自己报松开或随 `linkEpochBump()` 重置；`st==0` 保留给「从未观察到此源」，避免单路缺帧误杀；applied / invalid / stale 一律 fail-closed。`0x39D` IBST_status 位布局未确认 → 只能力侦听，不参与阻塞 | v3.29.1「Continuous AP brake reception compatibility」；v3.29.0 / v3.28.1 的刹车新鲜度与 cancellation |
+| **门控可配置开关** | `FwGateMask` + 5 个 NVS 键：`gen` 总闸、`gbus` 3 s bus-awake、`gfr` 25 ms 新鲜度、`gbrk` 刹车互锁、`gadm` 管理性保持；**默认全开**，网页「门控设置」卡片可逐闸开关，`cfgSync()` 立即同步到 CAN 任务快照；`FW_BLOCK_DISABLED` 为最高优先级；拦截原因 `tx_block_*` 在「安全门控」卡显示 | 本固件自有（Universal 无逐闸开关）；`fwTxBlockReason()` 顺序即 fail-closed 优先级 |
+| **补发参数与 hotfix** | 开窗后前 5 s **20 Hz**（`NR_FAST_MS/NR_FAST_PERIOD_MS`）、之后 10 Hz；`0x331` 消失 >6 s 重现、任意 CAN B 帧静默 >6 s 恢复、链路代次变化 → 重开窗；`twaiEnd()` 容忍 `ESP_ERR_INVALID_ARG(0x102)`；NVS 写失败保留 `gSaved` 与 dirty 下轮重试 | `tlssc_replay.h` / `NO_REBOOT.md`；v3.26.2「Factory-reset profile commit hotfix」；v3.28.2「NVS persistence hotfix」 |
+
+### 门控判定顺序（1.0.4）
+
+`FW_BLOCK_DISABLED`（总闸）→ `FW_BLOCK_DRIVER`（硬件底线，**无开关**）→ `FW_BLOCK_BUS` → `FW_BLOCK_FRESH`（仅 ECHO 类）→ `FW_BLOCK_BRAKE` → `FW_BLOCK_ADMIN` → `NONE`。REPLAY 补发跳过 25 ms 新鲜度闸，其余全查。关掉 driver 闸没有意义：`twai_driver_install` 未成功时 `twai_transmit` 物理上也发不出去，所以不给这个假开关。
+
+### 明确不照搬的
+
+- 双路 `CAN_TX_FRESH_BOTH` 屏障：`NO_REBOOT.md` 明确写「旧版要求 CAN A 也新鲜，冷启动时 CAN A 晚到会让整个补发窗口被拒」，本固件单路天然只要求一路新鲜，照搬反而退化。
+- vehicle profile 热切换、灯光模块（v3.30.5 `lighting/`）、Continuous AP、EU Unlock、S3XY 蓝牙按键：均依赖 Body/Party 或双 CAN，Chassis 单路硬件上做不了。
+- HW4 按 `0x398`/`0x39B` 分流 0x399：Universal 中 0x39B 的分流是 profile 驱动的 DAS_status 路由，不是 HW4 分源；本固件固定 Chassis 单路，等价于「标准 3/Y → Chassis CAN B 0x399」，无需分流。
+
+### host 单测
+
+`tests/test_fw_pure.py` 扩到 **43 用例全通过**：新增 `0x145` 位解码、刹车源 0/1/2/3 与 250 ms 边界、时钟回绕、门控 5 个开关的独立性与总闸优先级、driver 闸无开关、刹车优先于管理性保持、以及 C 头契约检查（新常量、枚举顺序、无旧 `fwOtaInstallState`/`fwAutoparkState`、`FwGateMask` 不含 driver 字段）。
+
+### 1.0.4 仍未做 / 未验证
+
+- `0x318` 管理性保持、`0x145` 刹车位、`0x39D` IBST_status 位布局**未经实车抓包确认**；0x39D 仅计数不阻塞。缺帧时对应门控不误触发。
+- `0x3FD` / `0x3F8` / `0x331` 是否带 counter/CRC 未经抓包确认（0x399 那个坑可能重演）。
+- T2 的 2 ms / 150 ms / 340 ms 多段时序屏障、administrative hold 的完整维护态、功能级 cancellation generation 未移植（本固件用 `gLinkEpoch` + `gTxMutex` 覆盖大部分）。
+- v3.24 的 512 帧 USB 全帧抓包 / PASSIVE 硬件只听，是 P2 blackbox 的现成蓝本，未做。
+- P2：`0x334` 加速模式、`0x3F8` bit40/41 RHD、FSD bit46/60 主开关、WebSocket / loop_health / OTA 回滚；0x370 扭矩 Nag 保持删除。
 
 ---
 
@@ -86,7 +123,7 @@
 | 功能 | 帧 | 读 / 写 | T2 源码依据 | 本固件 |
 |---|---|---|---|---|
 | TLSSC Restore | `0x331` | 保留 byte0 高 2 位，低 6 位 → `0x1B`，同帧回显 | `vehicle_logic.h:4105 doInjectTlsscRestore()`；CAN B `can_runtime.h:712` | `handle331()` |
-| no-reboot 补发 | `0x331` | 缓存补丁载荷；窗口 60 s、10 Hz、最多 600 帧；车端 2 s 内有帧让位；`0x331` 消失 ≥15 s 后重现 → 重开窗；**仅总线在线时发** | `t2can-no-reboot` 的 `tlssc_replay.h` | `nrLoad()/nrTick()/nrArmWindow()/nrPersistIfDirty()` |
+| no-reboot 补发 | `0x331` | 缓存补丁载荷；窗口 60 s、**前 5 s 20 Hz / 之后 10 Hz**、最多 600 帧；车端 2 s 内有帧让位；`0x331` 消失 >6 s 重现、任意帧静默 >6 s 恢复、链路代次变化 → 重开窗；**仅统一 TX 门控放行且总线在线时发** | `t2can-no-reboot` 的 `tlssc_replay.h` | `nrLoad()/nrTick()/nrArmWindow()/nrPersistIfDirty()` |
 | TLSSC 开关位 | `0x3FD` mux0 | `bit38`、`bit39` 置 1；退出/AP 结束补发一帧 38/39=0；**AP 激活门控** | `vehicle_logic.h:5058 injectTLSSC()` | `handle3FD()` mux0 |
 | EU R79 / Summon | `0x3FD` mux1 | `bit19`→0、`bit47`→1，可选 `bit18`→0；**AP 激活门控**（T2 `r79FastReactiveGateOpen()` 内含 AP 门控） | `r79_fixed_policy_pure.h:61`、`vehicle_logic.h:4284` | `handle3FD()` mux1 |
 | 视觉限速响应 | `0x3FD` mux1 | 清 `bit49`（byte6 bit1）；**AP 3–6 且新鲜** | `vision_speed_control_pure.h:16 visionControlGatePure()` | 同上，与 R79 合并 |
@@ -115,7 +152,7 @@
 | 文件 | 作用 |
 |---|---|
 | `atom-chassis-fw.ino` | setup/loop、G39 按键状态机、SK6812 灯效、WiFi AP 开关、NVS 落盘调度 |
-| `config.h` | 引脚、窗口阈值、版本号（`1.0.3-chassis`） |
+| `config.h` | 引脚、窗口阈值、版本号（`1.0.4-chassis`） |
 | `can_link.h` | TWAI 500 kbps、LISTEN_ONLY/NORMAL 切换、发送封装（重试/清队列/链路代次）、一次性回显过滤、总线在线判定、BUS-OFF 恢复 |
 | `features.h` | 0x331/0x3FD/0x3F8/0x399/0x118 处理、AP/NOA 门控、失败标志、Snooze |
 | `settings.cpp/.h` | 配置结构、NVS、运行统计、事件日志（8 条环形） |
@@ -139,7 +176,7 @@
 
 **总线在线判定**：`rt.stockRxMs` 只在收到**非自发**帧时刷新；`canLinkLive(now)` = **3 s** 内有非自发帧。`nrTick()`、TX 门控与失败灯判定都用它，避免休眠/线束未接时盲发把错误计数堆到 BUS-OFF。
 
-**发送层**：`canSend()` 是所有发送的唯一出口，先过 `fwTxBlockReason()` 统一门控（见 §零之三），再以 5 / 15 / 30 ms 三档有界重试；每次超时先 `twai_clear_transmit_queue()`；重装驱动 / BUS-OFF 恢复 / deadman 降级时代次 +1 或立即静默，作废跨代重试与回显指纹。
+**发送层**：`canSend()` 是所有发送的唯一出口，先过 `fwTxBlockReason()` 统一门控（见 §零之三 / §零之四），再以 5 / 15 / 30 ms 三档有界重试；每次超时先 `twai_clear_transmit_queue()`；`linkEpochBump()` 在重装驱动 / BUS-OFF 恢复时递增代次并作废在途重试、回显指纹与刹车源；deadman 降级立即静默。
 
 **自回显过滤**：每次 TX 成功在 `gTxMutex` 内登记 `(id, dlc, 8 字节, 250 ms)`，RX 命中即吞掉并**作废该指纹**（一次性）；寿命覆盖 `rx_queue_len=32` 的最坏排队延迟；`rx_queue_high` 统计队列高水位。
 
@@ -170,26 +207,28 @@
 | `c331` | string | — | 16 位 hex，补丁后 `0x331` 载荷（每上电最多写 1 次） |
 
 > **1.0.3 新增键**：`apkey`（string，8–32 字符）——AP 密码，首次上电随机生成，可在网页「设备操作」里修改；恢复默认会整区清空并重新随机。
+>
+> **1.0.4 新增门控键**（bool，缺省 `true`，旧 NVS 无键即默认全开）：`gen` 总闸、`gbus` 3 s bus-awake、`gfr` ECHO 25 ms 新鲜度、`gbrk` 0x145 刹车互锁、`gadm` 0x318 管理性保持。驱动就绪闸是硬件底线，不提供开关。
 
 > 1.0.0 遗留键 `nag`/`nmin`/`nmax`/`wmin`/`wmax`/`nref` 不再读取，留在 NVS 无害；“恢复默认设置”会整区清空。
 
-**写 flash 策略**：网页开关/滑块改动经 500 ms 防抖，只对**值发生变化的键**写 NVS（仅 loop 任务）；`c331` 每上电最多写 1 次；CAN 任务从不碰 flash。
+**写 flash 策略**：网页开关/滑块改动经 500 ms 防抖，只对**值发生变化的键**写 NVS（仅 loop 任务）；`settingsWrite()` 返回是否全部写成功，失败时保留 `gSaved` 与 dirty 由下一轮重试（v3.28.2）；`c331` 每上电最多写 1 次；CAN 任务从不碰 flash。
 
 **失败判定（红 1 Hz 慢闪）**：`inject && tlssc_restore` 且 3 s 内有非自发帧、但 8 s 内无一次成功 `0x331` 回显。
 
 ---
 
-## 四、编译信息（1.0.3）
+## 四、编译信息（1.0.4）
 
 | 项 | 值 |
 |---|---|
 | 工具链 | Arduino-ESP32 core **2.0.17** + arduino-cli 1.6.1，FQBN `esp32:esp32:m5stack-atom`，`--warnings all` 零警告 |
 | 依赖库 | Adafruit NeoPixel 1.16.0（仅此一项） |
-| 程序空间 | 806 285 B（**61%**） |
-| 全局 RAM | 47 248 B（**14%**） |
-| 应用 bin | `firmware/atom-chassis-fw-1.0.3.bin`，812 864 B，烧 `0x10000` |
-| 合并 bin | `firmware/atom-chassis-fw-1.0.3-merged.bin`，878 400 B，烧 `0x0`（推荐） |
-| SHA-256 | app `71f7e257267c1996f8842567c3e27fcd66512d06fc2e8d1d6eaf05d3581902d8`<br>merged `0c6bab7668ff0e50e5c6968560a49081df950ec207d5d47880447ea7d0fa8472` |
+| 程序空间 | 808 965 B（**61%**） |
+| 全局 RAM | 47 296 B（**14%**） |
+| 应用 bin | `firmware/atom-chassis-fw-1.0.4.bin`，815 536 B，烧 `0x10000` |
+| 合并 bin | `firmware/atom-chassis-fw-1.0.4-merged.bin`，881 072 B，烧 `0x0`（推荐） |
+| SHA-256 | app `4412e7d50b6a2f410a1c2925a18625abaf2f3e329dca8da0430f4a31f70b1d8a`<br>merged `11d45b69fe9785985585b371c6a1b8893d3c59a1cef4ace347ee24af25b9169f` |
 
 ---
 
@@ -201,5 +240,7 @@
 4. R79 未做 T2 的手动驾驶/Summon 暂停与多段重试；ULC Snooze 是 30 s 定时保持。
 5. 没有 OTA 升级、抓包/blackbox；升级只能 USB 重烧。
 6. 网页无登录，AP 开启时同网段设备都能改开关；但 1.0.3 起写操作必须 POST + `Origin` 同源 + CSRF token，重启/重置还需确认 token，AP 密码首次上电随机生成且可修改。
-7. 统一 TX 门控依据的是「本帧出队时刻」的 `rx_ms`，并非总线上的真实到达时间戳；RX 队列严重积压时由 25 ms 新鲜度闸直接丢弃，配合 `rx_queue_high` 观测。
+9. `0x318` 管理性保持、`0x145` 刹车位与 `0x39D` IBST_status 的位布局未经实车抓包确认；`0x39D` 只做能力侦听，不参与阻塞，避免错误解析造成假拦截。
+10. T2 的 2 ms 等待 / 150 ms 静默 / 340 ms 硬截止多段时序屏障、TX barrier 与紧急 flush 仍未移植；本固件的 TX barrier 等价物是 `gLinkEpoch` + `gTxMutex`。
+7. 统一 TX 门控依据的是「本帧出队时刻」的 `rx_ms`，并非总线上的真实到达时间戳；RX 队列严重积压时由 25 ms 新鲜度闸直接丢弃，配合 `rx_queue_high` 观测。该闸可用 `gate_fresh` 关闭（仅台架对照实验）。
 8. `0x318` OTA 安装状态与 `0x39B` 自动泊车位按 flipper/T2 的字段定义解析；不同车型/固件版本上的位布局未经实车确认，若该帧不存在则对应门控不会误触发（fail-closed）。

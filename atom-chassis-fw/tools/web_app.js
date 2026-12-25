@@ -149,16 +149,18 @@
     /* 1.0.3：安全门控 */
     $("secArmed").className = "chip" + (S.armed ? " warn" : " good");
     $("secArmed").innerHTML = "驱动 <b>" + (S.armed ? "NORMAL" : "LISTEN_ONLY") + "</b>";
-    $("secOta").className = "chip" + (S.ota_installing ? " warn" : "");
-    $("secOta").innerHTML = "OTA <b>" + (S.ota_installing ? "安装中" : "空闲") + "</b>";
-    $("secAp").className = "chip" + (S.autopark_active ? " warn" : "");
-    $("secAp").innerHTML = "自动泊车 <b>" + (S.autopark_active ? "激活" : "空闲") + "</b>";
+    $("secAdmin").className = "chip" + (S.admin_hold ? " warn" : "");
+    $("secAdmin").innerHTML = "管理性保持 <b>" + (S.admin_hold ? "保持中" : "空闲") + "</b>";
+    $("secBrake").className = "chip" + (S.brake_blocking ? " warn" : " good");
+    $("secBrake").innerHTML = "刹车互锁 <b>" + (S.brake_blocking ? "阻塞" : "放行") + "</b>";
+    $("secBrake").title = "源=" + (S.brake_source === 1 ? "0x145" : S.brake_source === 2 ? "0x39D" : "无") + " · 0x39D 仅侦听";
     const bd = S.tx_block_driver || 0, bb = S.tx_block_bus || 0, bf = S.tx_block_fresh || 0,
-          bo = S.tx_block_ota || 0, ba = S.tx_block_auto || 0;
-    const blocks = bd + bb + bf + bo + ba;
+          bk = S.tx_block_brake || 0, ba = S.tx_block_admin || 0, bx = S.tx_block_disabled || 0;
+    const blocks = bd + bb + bf + bk + ba + bx;
     $("secBlocks").className = "chip" + (blocks > 0 ? " warn" : "");
     $("secBlocks").innerHTML = "拦截 <b>" + blocks + "</b>";
-    $("secBlocks").title = "driver=" + bd + " bus=" + bb + " fresh=" + bf + " ota=" + bo + " autopark=" + ba;
+    $("secBlocks").title = "driver=" + bd + " bus=" + bb + " fresh=" + bf +
+      " brake=" + bk + " admin=" + ba + " disabled=" + bx;
     $("secQueue").innerHTML = "RX 积压 <b>" + (S.rx_queue_high || 0) + "</b>";
     $("secFail").innerHTML = "安装失败 <b>" + (S.install_fail || 0) + "</b>";
     $("secDead").className = "chip" + ((S.deadman_trips || 0) > 0 ? " warn" : "");
@@ -166,7 +168,8 @@
     $("apPassTxt").textContent = S.ap_pass || "—";
 
     [["cap331","seen331","0x331"],["cap399","seen399","0x399"],["cap3fd","seen3fd","0x3FD"],
-     ["cap3f8","seen3f8","0x3F8"],["cap118","seen118","0x118"],["cap318","seen318","0x318"],
+     ["cap3f8","seen3f8","0x3F8"],["cap118","seen118","0x118"],["cap145","seen145","0x145"],
+     ["cap318","seen318","0x318"],["cap39d","seen39d","0x39D"],
      ["cap370","seen370","0x370"],["cap39b","seen39b","0x39B"],["cap257","seen257","0x257"],
      ["cap129","seen129","0x129"]
     ].forEach(function(cap){

@@ -5,6 +5,16 @@
 //   所有门控、校验和、计数器、能力判定的判定逻辑集中在这里，
 //   避免"固件一套逻辑、测试另一套逻辑"造成漂移。
 //   host 侧契约与行为单测见 tests/test_fw_pure.py。
+//
+//   1.0.4 语义纠偏（对照 T2CAN Universal v3.30.3）：
+//   - 0x39B 在 Universal 中是 Legacy Body CAN A 上的 DAS_status 网关翻译路由
+//     （can_core.h:1715 `expectedId = legacyBody39BRoute ? 0x39B : 0x399`），
+//     按车型 profile 选择，既不是 HW4 分源也不是 Autopark 状态 → 只侦听不解析。
+//   - 0x318 在 Universal 中**没有**"车端 OTA 安装状态"解析（v3.28.3 的 OTA
+//     指固件自身升级）。本固件保留该帧作为通用 administrative hold 输入，
+//     字段定义来自 flipper，未经实车确认。
+//   - 0x145 / 0x39D 刹车互锁按 v3.29.1：任一已观察源 applied / invalid / stale
+//     都保持 fail-closed，只能由该源自己报松开或随 CAN epoch 重置。
 // ─────────────────────────────────────────────────────────────
 #pragma once
 #include <stdint.h>
@@ -12,8 +22,10 @@
 
 #define FW_DAS_STATUS_ID       0x399u
 #define FW_TLSSC_CONFIG_ID     0x331u
-#define FW_OTA_STATUS_ID       0x318u
-#define FW_AUTOPARK_STATUS_ID  0x39Bu
+#define FW_ADMIN_HOLD_ID       0x318u   // 通用管理性保持输入（字段定义来自 flipper）
+#define FW_LEGACY_BODY_DAS_ID  0x39Bu   // Legacy Body DAS_status 网关翻译路由，仅能力侦听
+#define FW_BRAKE_STATUS_ID     0x145u   // ESP_status: driverBrakeApply
+#define FW_IBST_STATUS_ID      0x39Du   // IBST_status: Chassis 侧独立刹车源
 
 // ── 时间新鲜度：uint32_t millis() 天然回绕安全 ──
 static inline bool fwFresh(uint32_t now, uint32_t ms, uint32_t window) {
@@ -77,45 +89,73 @@ static inline uint8_t fwDasTransform(uint8_t *out, bool doTsl9, bool inWindow,
 // ── 统一 TX 门控 ──
 enum FwTxClass { FW_TX_ECHO = 0, FW_TX_REPLAY = 1 };
 enum FwBlockWhy {
-  FW_BLOCK_NONE = 0, FW_BLOCK_DRIVER, FW_BLOCK_BUS,
-  FW_BLOCK_FRESH, FW_BLOCK_OTA, FW_BLOCK_AUTOPARK
+  FW_BLOCK_NONE = 0, FW_BLOCK_DISABLED, FW_BLOCK_DRIVER, FW_BLOCK_BUS,
+  FW_BLOCK_FRESH, FW_BLOCK_BRAKE, FW_BLOCK_ADMIN
 };
+
+// 1.0.4：每道闸的可配置开关（默认全开）。
+// driver 闸是硬件底线，不提供开关：驱动未装好时 twai_transmit 物理上也发不出去，
+// 给个假开关只会误导。其余闸均可在网页「门控设置」里独立关闭。
+struct FwGateMask {
+  bool enable;   // 总闸：false → 全线静默（仍可收帧）
+  bool bus;      // 3 s bus-awake
+  bool fresh;    // ECHO 帧 25 ms 新鲜度
+  bool brake;    // 0x145 / 0x39D 刹车互锁
+  bool admin;    // 0x318 管理性保持
+};
+
+// 0x145 ESP_status / 0x39D IBST_status 的 driverBrakeApply：byte3 bits5..6
+// 1=released，2=applied，0/3=invalid（v3.29.1）
+static inline uint8_t fwBrakeState(uint8_t b3) {
+  return (uint8_t)((b3 >> 5) & 0x03u);
+}
+
+// 单个刹车源是否阻塞发送：
+//   st==0 表示"从未观察到此源"（单路/缺帧 → 不阻塞，避免误杀）
+//   只有新鲜且明确 released(1) 才放行；applied / invalid / stale 一律 fail-closed
+static inline bool fwBrakeSourceBlocking(uint8_t st, uint32_t now, uint32_t ms,
+                                         uint32_t freshMs) {
+  if (st == 0u) return false;
+  if (st == 1u && fwFresh(now, ms, freshMs)) return false;
+  return true;
+}
+
+// 0x318 管理性保持输入（byte6 bits0-1）；非零表示"外部要求静默"
+static inline uint8_t fwAdminHoldState(uint8_t b6) {
+  return (uint8_t)(b6 & 0x03u);
+}
 
 struct FwTxGate {
   uint32_t now;            // 判定时刻（millis）
   uint32_t frameRxMs;      // 本帧/最近真实外部帧的 rx_ms
-  uint32_t otaMs;          // 最近一次观察到 OTA 安装中的时刻
-  uint32_t autoparkMs;     // 最近一次观察到自动泊车激活的时刻
+  uint32_t adminMs;        // 最近一次观察到管理性保持的时刻
   bool driverReady;
   bool driverNormal;
-  bool otaInstalling;      // 0x318 当前安装状态非零
-  bool autoparkActive;     // 0x39B 当前自动泊车状态非零
+  bool adminHold;          // 0x318 当前状态非零
+  bool brakeBlocking;      // 任一已观察刹车源 applied / invalid / stale
 };
 
 // 判定顺序即 fail-closed 优先级；返回第一个拦截原因，NONE 表示放行。
 // ECHO（收到原帧即回显）额外要求 freshMs 内的每帧新鲜度；
 // REPLAY（no-reboot 补发）只要求 busLiveMs 内的"总线还醒着"。
-static inline FwBlockWhy fwTxBlockReason(const FwTxGate *g, FwTxClass cls,
-                                         uint32_t freshMs, uint32_t busLiveMs,
-                                         uint32_t otaCooldownMs,
-                                         uint32_t apCooldownMs) {
-  if (!g->driverReady || !g->driverNormal) return FW_BLOCK_DRIVER;
-  if (!fwFresh(g->now, g->frameRxMs, busLiveMs)) return FW_BLOCK_BUS;
-  if (cls == FW_TX_ECHO && !fwFresh(g->now, g->frameRxMs, freshMs)) return FW_BLOCK_FRESH;
-  if (g->otaInstalling || fwFresh(g->now, g->otaMs, otaCooldownMs)) return FW_BLOCK_OTA;
-  if (g->autoparkActive || fwFresh(g->now, g->autoparkMs, apCooldownMs)) return FW_BLOCK_AUTOPARK;
+static inline FwBlockWhy fwTxBlockReason(const FwTxGate *g, const FwGateMask *m,
+                                         FwTxClass cls, uint32_t freshMs,
+                                         uint32_t busLiveMs, uint32_t adminCooldownMs) {
+  if (!m->enable) return FW_BLOCK_DISABLED;         // 总闸优先于一切
+  if (!g->driverReady || !g->driverNormal) return FW_BLOCK_DRIVER;  // 硬件底线，不可关
+  if (m->bus && !fwFresh(g->now, g->frameRxMs, busLiveMs)) return FW_BLOCK_BUS;
+  if (m->fresh && cls == FW_TX_ECHO &&
+      !fwFresh(g->now, g->frameRxMs, freshMs)) return FW_BLOCK_FRESH;
+  if (m->brake && g->brakeBlocking) return FW_BLOCK_BRAKE;
+  if (m->admin && (g->adminHold || fwFresh(g->now, g->adminMs, adminCooldownMs)))
+    return FW_BLOCK_ADMIN;
   return FW_BLOCK_NONE;
 }
-static inline bool fwCanTransmitAllowed(const FwTxGate *g, FwTxClass cls,
-                                        uint32_t freshMs, uint32_t busLiveMs,
-                                        uint32_t otaCooldownMs,
-                                        uint32_t apCooldownMs) {
-  return fwTxBlockReason(g, cls, freshMs, busLiveMs, otaCooldownMs, apCooldownMs) == FW_BLOCK_NONE;
+static inline bool fwCanTransmitAllowed(const FwTxGate *g, const FwGateMask *m,
+                                        FwTxClass cls, uint32_t freshMs,
+                                        uint32_t busLiveMs, uint32_t adminCooldownMs) {
+  return fwTxBlockReason(g, m, cls, freshMs, busLiveMs, adminCooldownMs) == FW_BLOCK_NONE;
 }
 
 // ── 总线能力：见过至少一帧才认为此 tap 上该帧可用 ──
 static inline bool fwCapabilityAvailable(uint32_t count) { return count != 0u; }
-
-// ── 状态解析 ──
-static inline uint8_t fwOtaInstallState(uint8_t b6) { return (uint8_t)(b6 & 0x03u); }
-static inline uint8_t fwAutoparkState(uint8_t b3)   { return (uint8_t)(b3 & 0x07u); }

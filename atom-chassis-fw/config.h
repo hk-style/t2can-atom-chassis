@@ -4,7 +4,7 @@
 // ─────────────────────────────────────────────────────────────
 #pragma once
 
-#define FW_VERSION "1.0.3-chassis"
+#define FW_VERSION "1.0.4-chassis"
 
 // ── 硬件引脚（ATOM Lite 固定，不可改） ──
 // Atomic CAN Base 走 Atomic Bus：G22 = CAN_TX → 收发器 TXD
@@ -24,12 +24,12 @@
 #define CAN_STOCK_FRESH_MS 2000UL   // 0x331 车端新鲜窗口
 #define CAN_STOCK_STALE_MS 3000UL   // 判定总线"安静"的超时
 
-// ── 1.0.3：统一 TX 门控 ──
+// ── 1.0.3 统一 TX 门控 / 1.0.4 可配置开关与语义纠偏 ──
 #define TX_FRESH_MS 25UL             // ECHO 类发送：本帧 rx_ms 必须在此窗口内
-#define OTA_COOLDOWN_MS 3000UL      // 0x318 安装状态清零后仍静默 3 s
-#define AUTOPARK_COOLDOWN_MS 2000UL // 0x39B 自动泊车退出后仍静默 2 s
-#define OTA_STALE_MS 30000UL        // 安装状态帧消失 30 s 后自动释放（防止永久停发）
-#define AUTOPARK_STALE_MS 10000UL   // 自动泊车状态帧消失 10 s 后自动释放
+#define ADMIN_HOLD_COOLDOWN_MS 3000UL // 0x318 状态清零后仍静默 3 s
+#define ADMIN_HOLD_STALE_MS 30000UL  // 0x318 帧消失 30 s 后自动释放（防止永久停发）
+#define BRAKE_FRESH_MS 250UL         // 0x145 / 0x39D 刹车新鲜度（v3.29.1）
+#define BRAKE_STALE_MS 1500UL        // 刹车源诊断显示用的过期阈值
 #define ECHO_TTL_MS 250UL           // 自回显指纹寿命，覆盖 rx_queue_len=32 的最坏排队延迟
 #define RX_QUEUE_HIGH_WATER 24U     // rx_queue_len=32，达到该值记为积压告警
 
@@ -51,11 +51,14 @@
 #define AP_PASS_MIN 8
 #define AP_PASS_MAX 32
 
-// ── no-reboot 补发 ──
+// ── no-reboot 补发（1.0.4 对齐 tlssc_replay.h） ──
 #define NR_WINDOW_MS 60000UL
-#define NR_PERIOD_MS 100UL
+#define NR_PERIOD_MS 100UL          // 稳定期 10 Hz
+#define NR_FAST_MS 5000UL           // 开窗后前 5 s 快速补发
+#define NR_FAST_PERIOD_MS 50UL      // 快速期 20 Hz
 #define NR_MAX_FRAMES 600UL
-#define NR_WAKE_GAP_MS 15000UL
+#define NR_WAKE_GAP_MS 6000UL       // 0x331 消失 >6 s 重现（休眠唤醒）→ 重开窗
+#define NR_BUS_GAP_MS 6000UL        // 任意 CAN B 帧静默 >6 s 后恢复 → 重开窗
 
 // ── 定时类功能 ──
 #define AP_FRESH_MS 1500UL           // 0x399 AP 状态有效窗口
