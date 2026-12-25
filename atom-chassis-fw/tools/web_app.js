@@ -34,6 +34,11 @@
     });
   });
 
+  /* ── 1.0.8：0x331 byte0 覆写策略 ── */
+  $("selTlsscMode").addEventListener("change", function(){
+    setKey("tlssc_mode", $("selTlsscMode").value);
+  });
+
   /* ── ULC 四档 ── */
   qsa("#segUlc button").forEach(function(b){
     b.addEventListener("click", function(){ setKey("ulc", b.dataset.ulc); });
@@ -146,6 +151,24 @@
       win.innerHTML = "补发窗口 <b>—</b>";
     }
     $("btnBurst").disabled = !(S.tlssc_restore && S.inject);
+
+    /* 1.0.8：覆写策略 / 补发门控 / 重启黑匣子 */
+    const MODE_TXT = ["0x1B", "0x12", "low3=3", "low3=2"];
+    const mode = typeof S.tlssc_mode === "number" ? S.tlssc_mode : 0;
+    $("selTlsscMode").value = String(mode);
+    $("c331Patch").textContent = MODE_TXT[mode] || MODE_TXT[0];
+    const gate = S.nr_gate || 0;
+    const gateTxt = gate === 1 ? "原厂帧新鲜" : gate === 2 ? "上电盲发" :
+                    gate === 3 ? "休眠阻塞" : "未启用";
+    $("cNrGate").className = "chip" + (gate === 1 ? " good" : gate === 3 ? " warn" : "");
+    $("cNrGate").innerHTML = "补发门控 <b>" + gateTxt + "</b>";
+    $("cNrGate").title = "状态=" + (S.nr_gate_name || "off") +
+      " · 待唤醒确认=" + (S.nr_wake_pending ? "是" : "否") +
+      " · 10 s 有界盲发 / 2.5 s 新鲜 / 连续 2 帧确认";
+    $("cBootDiag").innerHTML = "启动 <b>#" + (S.boot_count || 0) + "</b>";
+    $("cBootDiag").title = "上次复位原因=" + (S.last_reset_reason || 0) +
+      " · 运行时长=" + Math.round((S.last_uptime_ms || 0) / 1000) + " s" +
+      " · 空闲堆=" + (S.last_free_heap || 0) + " B（RTC_NOINIT，掉电丢失）";
 
     $("cOwn").className = "chip" + (S.owned ? " good" : "");
     $("cOwn").innerHTML = "归属 <b>" + (S.owned ? "OWNED" : "STOCK") + "</b>";

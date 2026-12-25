@@ -30,6 +30,11 @@
 //   上电静默 1500 → 100 ms，首帧到达即为总线稳定证据；补发窗口从上电立即起算
 //   车端 0x331 让位窗口 2000 → 100 ms；快速期 20 → 40 Hz，帧上限 600 → 800
 //   武装策略（LISTEN_ONLY + 2 s 稳定观察后重装 NORMAL）不变
+// 1.0.8（对照 Tesla-P4CAN-Ultra eap_anti_restart.h / service_settings.h，只搬可单测闭环的）：
+//   0x331 byte0 四种覆写策略（0x1B / 0x12 / low3=3 / low3=2）+ NVS 记忆 + 网页可选
+//   补发休眠门控：10 s 有界盲发、2.5 s 原厂帧新鲜、休眠后连续 2 帧唤醒确认、gate 遥测
+//   RTC_NOINIT 12 次重启黑匣子（纯观测，复位原因 / 上次运行时长 / 空闲堆）
+//   未验证的不做：CAN-First 快照、0x3DB 无限召唤、局部唤醒恢复、OTA 自愈、ETag/低堆熔断
 //
 // 交互：
 //   G39 短按  → 切换 CAN 注入（写入 NVS）
@@ -188,6 +193,7 @@ void setup() {
   gLed.show();
 
   gBootMs = millis();
+  bootDiagRecord();   // 1.0.8：先快照上一次退出状态，再开始本次记录
   settingsLoad();
   apPassLoad();
   apSsidLoad();
@@ -220,6 +226,7 @@ void loop() {
   const uint32_t now = millis();
 
   serviceButton(now);
+  bootDiagTick(now);     // 1.0.8：1 s 节流刷新黑匣子当前槽
   webLoop();
   logFlush();            // 串口输出从 CAN 任务挪到 loop，每轮最多 2 条
   serviceDeadman();      // deadman 降级请求 → 落配置

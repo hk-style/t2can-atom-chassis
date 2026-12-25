@@ -43,6 +43,15 @@ static const char *ulcName(uint8_t v) {
   }
 }
 
+static const char *nrGateName(uint8_t g) {
+  switch (g) {
+    case 1: return "stock";
+    case 2: return "boot_prime";
+    case 3: return "sleep_blocked";
+    default: return "off";
+  }
+}
+
 static String stateJson() {
   const uint32_t now = millis();
   char num[128];
@@ -67,6 +76,15 @@ static String stateJson() {
   s += "\"c331_fail\":"; s += (rt.c331Fail ? "true" : "false"); s += ',';
   s += "\"nr_left\":"; s += String(nrLeftSec(now), 1); s += ',';
   s += "\"nr_sent\":"; s += String((unsigned long)rt.nrSent); s += ',';
+  // 1.0.8：覆写策略 / 补发门控 / 重启黑匣子
+  s += "\"tlssc_mode\":"; s += String((unsigned)cfg.tlssc_mode); s += ',';
+  s += "\"nr_gate\":"; s += String((unsigned)rt.nrGate); s += ',';
+  s += "\"nr_gate_name\":\""; s += nrGateName(rt.nrGate); s += "\",";
+  s += "\"nr_wake_pending\":"; s += (rt.nrWakePending ? "true" : "false"); s += ',';
+  s += "\"boot_count\":"; s += String((unsigned long)bootDiagCount()); s += ',';
+  s += "\"last_reset_reason\":"; s += String((unsigned)rt.lastResetReason); s += ',';
+  s += "\"last_uptime_ms\":"; s += String((unsigned long)rt.lastUptimeMs); s += ',';
+  s += "\"last_free_heap\":"; s += String((unsigned long)rt.lastFreeHeap); s += ',';
 
   s += "\"tlssc_bit38\":"; s += (cfg.tlssc_bit38 ? "true" : "false"); s += ',';
   s += "\"owned\":"; s += (rt.owned ? "true" : "false"); s += ',';
@@ -189,6 +207,14 @@ static bool applySetting(const String &k, const String &v) {
       cfg.no_reboot = b;
       logEvent(0, "no-reboot 补发 %s", b ? "ON（60 s @10Hz）" : "OFF");
       if (b && cfg.tlssc_restore) nrArmWindow(millis(), 0);
+    }
+  } else if (k == "tlssc_mode") {
+    // 1.0.8：只接受 '0'..'3'，越界一律拒绝；切换时旧缓存形状作废
+    if (v.length() != 1 || v[0] < '0' || v[0] > '3') return false;
+    const uint8_t nv = (uint8_t)(v[0] - '0');
+    if (cfg.tlssc_mode != nv) {
+      cfg.tlssc_mode = nv;
+      nrModeChanged(nv);
     }
   } else if (k == "tlssc_bit38") {
     if (cfg.tlssc_bit38 != b) {

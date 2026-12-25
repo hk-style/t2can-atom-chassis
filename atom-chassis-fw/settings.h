@@ -11,6 +11,7 @@ struct Settings {
   bool inject           = false;  // 总注入：默认 LISTEN_ONLY，需短按 G39 或网页显式激活
   bool tlssc_restore    = false;  // 0x331 低 6 位 → 0x1B
   bool no_reboot        = false;  // NVS 缓存 + 上电 60 s @10Hz 补发
+  uint8_t tlssc_mode    = 0;      // 1.0.8：0x331 byte0 覆写策略 0..3（默认 0x1B）
   bool tlssc_bit38      = false;  // 0x3FD mux0 bit38 + bit39
   bool r79              = false;  // 0x3FD mux1 clear bit19 / set bit47
   bool r79_bit18_clear  = false;  // clear bit18 (SmartSummonOnly)
@@ -76,6 +77,13 @@ struct Runtime {
   volatile uint32_t supHbTimeouts = 0;   // 监督任务判定的 CAN 任务僵死次数
   volatile uint32_t sleepEpisodes = 0;   // 判为 Tesla sleep 的次数
   volatile uint8_t supState = 0;         // FwSupState: 0 ACTIVE / 1 SLEEP / 2 WEDGED
+  // 1.0.8：0x331 补发门控 / 策略 / 重启黑匣子
+  volatile uint8_t nrGate = 0;           // FwNrGate: 0 off / 1 stock / 2 boot_prime / 3 sleep_blocked
+  volatile bool nrWakePending = false;   // 休眠后等待连续原厂帧确认
+  volatile uint32_t bootCount = 0;       // RTC_NOINIT 记录的累计启动次数
+  volatile uint8_t lastResetReason = 0;  // 上一次退出时的复位原因
+  volatile uint32_t lastUptimeMs = 0;    // 上一次运行了多久
+  volatile uint32_t lastFreeHeap = 0;    // 上一次退出时的空闲堆
 };
 
 extern Settings cfg;        // 仅 loop 任务写
@@ -111,3 +119,8 @@ void apPassLoad();       // 1.0.5：读 NVS apkey；无有效值/旧版随机值
 bool apPassSet(const char *pass);
 void apSsidLoad();       // 1.0.5：读 NVS apssid；无有效值 → 默认 ATOM-CHASSIS 并落盘
 bool apSsidSet(const char *ssid);
+
+// ── 1.0.8：重启黑匣子（RTC_NOINIT，纯观测；不影响任何 TX 路径） ──
+void bootDiagRecord();     // setup 里调用一次：记录本次复位原因，快照上一条供网页显示
+uint32_t bootDiagCount();  // 累计启动次数（magic 不匹配时从 0 起）
+void bootDiagTick(uint32_t now);  // loop 里 1 s 节流，刷新当前槽的运行时长 / 空闲堆

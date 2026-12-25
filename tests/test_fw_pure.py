@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Host-side pure-function tests for t2can-atom-chassis (1.0.7).
+"""Host-side pure-function tests for t2can-atom-chassis (1.0.8).
 
 The firmware's decision logic lives in atom-chassis-fw/fw_pure.h (plain C++,
 no Arduino/FreeRTOS).  These tests do two things:
@@ -408,7 +408,7 @@ class TestHeaderContract(unittest.TestCase):
                      "#define FW_BRAKE_STATUS_ID     0x145u",
                      "#define FW_IBST_STATUS_ID      0x39Du"):
             self.assertIn(line, self.pure, line)
-        for key, val in (("FW_VERSION", '"1.0.7-chassis"'),
+        for key, val in (("FW_VERSION", '"1.0.8-chassis"'),
                          ("TX_FRESH_MS", "25UL"), ("LINK_LIVE_MS", "3000UL"),
                          ("ADMIN_HOLD_COOLDOWN_MS", "3000UL"),
                          ("BRAKE_FRESH_MS", "250UL"),
@@ -527,7 +527,7 @@ class TestWifiConfig105(unittest.TestCase):
         self.assertLess(html.find('<div class="rn">热点名称'), html.find('<div class="rn">热点密码'))
         self.assertIn('id="apSsidTxt"', html)
         self.assertIn('id="btnApSsid"', html)
-        self.assertIn("fw 1.0.7-chassis", html)
+        self.assertIn("fw 1.0.8-chassis", html)
         self.assertIn("1.0.3 起 · 1.0.4 可配置", html)
         self.assertIn('setKey("ap_ssid", v)', js)
         self.assertIn('$("apSsidTxt").textContent', js)
@@ -646,7 +646,7 @@ class TestRuntime106Contract(unittest.TestCase):
             self.assertIn('id="' + ident + '"', self.html, ident)
             self.assertIn('$("' + ident + '")', self.js, ident)
         self.assertIn("S.sup_state", self.js)
-        self.assertIn("fw 1.0.7-chassis", self.html)
+        self.assertIn("fw 1.0.8-chassis", self.html)
         self.assertIn("1.0.6 运行时", self.html)
         self.assertNotIn("连续 8 s 无非自发帧或错误计数超阈值", self.html)
 
@@ -775,10 +775,264 @@ class TestBootTiming107Contract(unittest.TestCase):
         self.assertIn("twaiBegin(false)", self.ino)
 
     def test_web_version_and_no_stale_password_copy(self):
-        self.assertIn("fw 1.0.7-chassis", self.html)
+        self.assertIn("fw 1.0.8-chassis", self.html)
+        self.assertIn("1.0.8 补发纪律", self.html)
         self.assertIn("1.0.7 开机时序", self.html)
         self.assertNotIn("密码首次上电随机生成", self.html)
         self.assertNotIn("AP 密码随机化", self.ino)
+
+
+# ── 1.0.8：0x331 覆写策略 / 补发休眠门控 / 重启黑匣子 ──
+NR_OFF, NR_STOCK, NR_BOOT_PRIME, NR_SLEEP_BLOCKED = range(4)
+
+
+def tlssc_mode_sanitize(mode):
+    return mode if mode < 4 else 0
+
+
+def tlssc_restore_byte_ex(b0, mode):
+    m = tlssc_mode_sanitize(mode)
+    if m == 1:
+        return (b0 & 0xC0) | 0x12
+    if m == 2:
+        return (b0 & 0xF8) | 0x03
+    if m == 3:
+        return (b0 & 0xF8) | 0x02
+    return (b0 & 0xC0) | 0x1B
+
+
+def nr_cache_shape_valid(cached0, mode):
+    m = tlssc_mode_sanitize(mode)
+    if m == 1:
+        return (cached0 & 0x3F) == 0x12
+    if m == 2:
+        return (cached0 & 0x07) == 0x03
+    if m == 3:
+        return (cached0 & 0x07) == 0x02
+    return (cached0 & 0x3F) == 0x1B
+
+
+def nr_wake_confirmed(pending, now, first_ms, frames, confirm_ms, need):
+    if not pending:
+        return True
+    return frames >= need and ((now - first_ms) & U32) < confirm_ms
+
+
+def nr_confirm_advance(frames, now, first_ms, confirm_ms):
+    if first_ms == 0 or ((now - first_ms) & U32) >= confirm_ms:
+        return 1
+    return frames + 1
+
+
+def nr_gate(w, now, blind_ms, stock_fresh_ms, confirm_ms, need):
+    if not w["enabled"]:
+        return NR_OFF
+    if not nr_wake_confirmed(w["wake_pending"], now, w["wake_first_ms"],
+                             w["confirm_frames"], confirm_ms, need):
+        return NR_SLEEP_BLOCKED
+    if w["ever_stock"] and fresh(now, w["stock_ms"], stock_fresh_ms):
+        return NR_STOCK
+    if not w["ever_stock"] and ((now - w["boot_ms"]) & U32) < blind_ms:
+        return NR_BOOT_PRIME
+    return NR_SLEEP_BLOCKED
+
+
+def nr_replay_allowed(g):
+    return g in (NR_STOCK, NR_BOOT_PRIME)
+
+
+def boot_diag_slot(count, cap):
+    return 0 if cap == 0 else ((0 if count == 0 else count - 1) % cap)
+
+
+def wake(enabled=True, ever=False, pending=False, stock_ms=0, boot_ms=0,
+         first_ms=0, frames=0):
+    return dict(enabled=enabled, ever_stock=ever, wake_pending=pending,
+                stock_ms=stock_ms, boot_ms=boot_ms, wake_first_ms=first_ms,
+                confirm_frames=frames)
+
+
+BLIND, STOCK_FRESH, CONFIRM, NEED = 10000, 2500, 2500, 2
+
+
+def gate_at(w, now):
+    return nr_gate(w, now, BLIND, STOCK_FRESH, CONFIRM, NEED)
+
+
+class TestTlsscMode108(unittest.TestCase):
+    """0x331 byte0 四种覆写策略，逐位对照 Ultra chinaRestorePatchByte0。"""
+
+    def test_four_modes_bit_exact(self):
+        self.assertEqual(tlssc_restore_byte_ex(0xC3, 0), 0xDB)
+        self.assertEqual(tlssc_restore_byte_ex(0xC3, 1), 0xD2)
+        self.assertEqual(tlssc_restore_byte_ex(0xC3, 2), 0xC3)
+        self.assertEqual(tlssc_restore_byte_ex(0xC3, 3), 0xC2)
+        self.assertEqual(tlssc_restore_byte_ex(0x00, 0), 0x1B)
+        self.assertEqual(tlssc_restore_byte_ex(0xFF, 2), 0xFB)
+
+    def test_mode_zero_matches_107_behavior(self):
+        for b0 in range(256):
+            self.assertEqual(tlssc_restore_byte_ex(b0, 0), tlssc_restore_byte(b0))
+
+    def test_out_of_range_mode_falls_back_to_default(self):
+        for mode in (4, 9, 255):
+            self.assertEqual(tlssc_mode_sanitize(mode), 0)
+            self.assertEqual(tlssc_restore_byte_ex(0xC3, mode), 0xDB)
+            self.assertTrue(nr_cache_shape_valid(0xDB, mode))
+
+    def test_high_bits_preserved_per_mode(self):
+        for b0 in range(256):
+            for mode in range(4):
+                v = tlssc_restore_byte_ex(b0, mode)
+                keep = 0xC0 if mode in (0, 1) else 0xF8
+                self.assertEqual(v & keep, b0 & keep)
+                self.assertTrue(nr_cache_shape_valid(v, mode))
+
+    def test_shape_check_rejects_cross_mode_cache(self):
+        self.assertFalse(nr_cache_shape_valid(0xDB, 1))   # 0x1B 形状 ≠ 0x12
+        self.assertFalse(nr_cache_shape_valid(0xD3, 0))   # low3=3 形状 ≠ 0x1B
+        self.assertFalse(nr_cache_shape_valid(0xD2, 2))   # low3=2 形状 ≠ low3=3
+        self.assertTrue(nr_cache_shape_valid(0xC3, 2))    # low3=3 保留高 5 位
+
+
+class TestNrWakeGate108(unittest.TestCase):
+    """有界盲发 / 新鲜窗口 / 休眠后连续 2 帧唤醒确认，全部 fail-closed。"""
+
+    def test_disabled_is_off(self):
+        self.assertEqual(gate_at(wake(enabled=False, ever=True, stock_ms=10000), 10000), NR_OFF)
+        self.assertFalse(nr_replay_allowed(NR_OFF))
+
+    def test_boot_blind_window_is_bounded(self):
+        self.assertEqual(gate_at(wake(), 9999), NR_BOOT_PRIME)
+        self.assertEqual(gate_at(wake(), 10000), NR_SLEEP_BLOCKED)
+        self.assertTrue(nr_replay_allowed(NR_BOOT_PRIME))
+        self.assertFalse(nr_replay_allowed(NR_SLEEP_BLOCKED))
+
+    def test_stock_freshness_boundaries(self):
+        w = wake(ever=True, stock_ms=10000)
+        self.assertEqual(gate_at(w, 12499), NR_STOCK)
+        self.assertEqual(gate_at(w, 12500), NR_SLEEP_BLOCKED)
+
+    def test_stock_frame_within_2p5s_beats_boot_prime(self):
+        w = wake(ever=True, stock_ms=10000)
+        self.assertEqual(gate_at(w, 10500), NR_STOCK)
+
+    def test_sleep_pending_blocks_until_two_frames(self):
+        w = wake(ever=True, pending=True, stock_ms=30000, first_ms=30000, frames=1)
+        self.assertEqual(gate_at(w, 30500), NR_SLEEP_BLOCKED)
+        self.assertFalse(nr_wake_confirmed(True, 30500, 30000, 1, CONFIRM, NEED))
+        w["confirm_frames"] = 2
+        self.assertEqual(gate_at(w, 30500), NR_STOCK)
+        self.assertTrue(nr_wake_confirmed(True, 30500, 30000, 2, CONFIRM, NEED))
+
+    def test_confirmation_window_expiry_restarts_count(self):
+        self.assertEqual(nr_confirm_advance(1, 32500, 30000, CONFIRM), 1)
+        self.assertEqual(nr_confirm_advance(1, 31000, 30000, CONFIRM), 2)
+        self.assertEqual(nr_confirm_advance(1, 1000, 0, CONFIRM), 1)
+        self.assertFalse(nr_wake_confirmed(True, 32500, 30000, 2, CONFIRM, NEED))
+
+    def test_pending_alone_does_not_authorise_boot_prime(self):
+        w = wake(pending=True, first_ms=0, frames=0)
+        self.assertEqual(gate_at(w, 1000), NR_SLEEP_BLOCKED)
+
+    def test_wrap_safe(self):
+        self.assertEqual(gate_at(wake(boot_ms=U32 - 5000), 10), NR_BOOT_PRIME)
+        self.assertEqual(gate_at(wake(ever=True, stock_ms=U32 - 500), 10), NR_STOCK)
+        self.assertEqual(gate_at(wake(ever=True, stock_ms=U32 - 500), 3000), NR_SLEEP_BLOCKED)
+
+
+class TestBootDiag108(unittest.TestCase):
+    def test_ring_slot(self):
+        self.assertEqual(boot_diag_slot(0, 12), 0)
+        self.assertEqual(boot_diag_slot(1, 12), 0)
+        self.assertEqual(boot_diag_slot(12, 12), 11)
+        self.assertEqual(boot_diag_slot(13, 12), 0)
+        self.assertEqual(boot_diag_slot(25, 12), 0)
+        self.assertEqual(boot_diag_slot(9, 0), 0)
+
+
+class TestUltra108Contract(unittest.TestCase):
+    """1.0.8 源码契约：搬进来的必须真的接线，未验证的必须真的没进固件。"""
+    FW = ROOT / "atom-chassis-fw"
+
+    @classmethod
+    def setUpClass(cls):
+        names = ("config.h", "fw_pure.h", "settings.cpp", "can_link.h",
+                 "features.h", "web.h", "atom-chassis-fw.ino")
+        cls.src = {n: (cls.FW / n).read_text(encoding="utf-8") for n in names}
+        cls.all = "\n".join(cls.src.values())
+        cls.html = (cls.FW / "web" / "shell.html").read_text(encoding="utf-8")
+        cls.js = (cls.FW / "tools" / "web_app.js").read_text(encoding="utf-8")
+
+    def test_config_constants(self):
+        for line in ('#define FW_VERSION "1.0.8-chassis"',
+                     "#define TLSSC_MODE_COUNT 4U",
+                     "#define NR_BOOT_BLIND_MS 10000UL",
+                     "#define NR_STOCK_FRESH_MS 2500UL",
+                     "#define NR_WAKE_CONFIRM_MS 2500UL",
+                     "#define NR_WAKE_CONFIRM_FRAMES 2U",
+                     "#define BOOT_DIAG_CAP 12U"):
+            self.assertIn(line, self.src["config.h"], line)
+
+    def test_pure_functions_present(self):
+        for fn in ("fwTlsscModeSanitize", "fwTlsscRestoreByteEx",
+                   "fwNrCacheShapeValid", "fwNrWakeConfirmed",
+                   "fwNrConfirmAdvance", "fwNrGate", "fwNrReplayAllowed",
+                   "fwBootDiagSlot"):
+            self.assertIn(fn, self.src["fw_pure.h"], fn)
+
+    def test_mode_wired_into_firmware(self):
+        feat = self.src["features.h"]
+        self.assertIn("fwTlsscRestoreByteEx(f.data[0], gCanCfg.tlssc_mode)", feat)
+        self.assertIn("fwNrCacheShapeValid(buf[0], gCanCfg.tlssc_mode)", feat)
+        self.assertIn("fwNrCacheShapeValid(nrFrame[0], gCanCfg.tlssc_mode)", feat)
+        self.assertIn("void nrModeChanged(uint8_t mode)", feat)
+        self.assertIn("nrValid = false", feat)
+        self.assertNotIn("fwTlsscRestoreByte(f.data[0])", feat)
+
+    def test_gate_wired_into_firmware(self):
+        feat, web = self.src["features.h"], self.src["web.h"]
+        self.assertIn("fwNrGate(&w", feat)
+        self.assertIn("fwNrReplayAllowed(gate)", feat)
+        self.assertIn("rt.nrGate = (uint8_t)gate", feat)
+        self.assertIn("rt.nrWakePending = true", feat)
+        self.assertIn("fwNrConfirmAdvance(", feat)
+        self.assertIn("fwNrWakeConfirmed(true", feat)
+        for key in ("nr_gate", "nr_gate_name", "nr_wake_pending",
+                    "tlssc_mode", "boot_count", "last_uptime_ms"):
+            self.assertIn('\\"%s\\"' % key, web)
+
+    def test_settings_persistence_and_blackbox(self):
+        cpp = self.src["settings.cpp"]
+        self.assertIn('p.getUChar("c331m",  0)', cpp)
+        self.assertIn('p.putUChar("c331m", cfg.tlssc_mode)', cpp)
+        self.assertIn("a.tlssc_mode == b.tlssc_mode", cpp)
+        self.assertIn("RTC_NOINIT_ATTR", cpp)
+        self.assertIn("void bootDiagTick(uint32_t now)", cpp)
+        self.assertIn("fwBootDiagSlot(", cpp)
+        self.assertIn("bootDiagRecord();", self.src["atom-chassis-fw.ino"])
+        self.assertIn("bootDiagTick(now);", self.src["atom-chassis-fw.ino"])
+
+    def test_web_ui_exposes_new_controls(self):
+        self.assertIn('id="selTlsscMode"', self.html)
+        self.assertIn('id="cNrGate"', self.html)
+        self.assertIn('id="cBootDiag"', self.html)
+        self.assertIn("1.0.8 补发纪律", self.html)
+        self.assertIn('setKey("tlssc_mode"', self.js)
+        self.assertIn("S.nr_gate_name", self.js)
+
+    def test_unverified_features_not_in_firmware(self):
+        """CAN-First 快照 / 0x3DB 无限召唤 / 局部唤醒恢复 / OTA 自愈 / 温度 / ETag 一律未纳入。"""
+        for token in ("UltraFastBootBlob", "ultraFastBootTryLoad",
+                      "sruTransmitChassisDirect", "0x3DBu",
+                      "ultraAwayParkObserve", "If-None-Match",
+                      "temperatureRead", "otaFailsafeRebootTick"):
+            self.assertNotIn(token, self.all, token)
+
+    def test_boot_timing_107_untouched(self):
+        self.assertIn("#define CAN_BOOT_SETTLE_MS 100UL", self.src["config.h"])
+        self.assertIn("#define NR_FAST_PERIOD_MS 25UL", self.src["config.h"])
+        self.assertIn("#define BOOT_ARM_STABLE_MS 2000UL", self.src["config.h"])
 
 
 if __name__ == "__main__":

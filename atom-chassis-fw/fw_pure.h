@@ -60,9 +60,43 @@ static inline bool fwHandsOnTarget(uint8_t ho, bool v82) {
   return v82 ? (ho == 4u) : (ho >= 2u && ho <= 4u);
 }
 
-// ── 0x331 TLSSC Restore：保留 byte0 高 2 位，低 6 位 → 0x1B ──
+// ── 0x331 TLSSC Restore：byte0 覆写策略 ──
+// 1.0.8 对照 Tesla-P4CAN-Ultra service_settings.h 的 ChinaRestoreMode /
+// chinaRestorePatchByte0，逐位一致；默认 mode 0 即 1.0.7 的 (b0 & 0xC0) | 0x1B。
+//   0: autopilot=3, autopilotBase=3    (b0 & 0xC0) | 0x1B
+//   1: autopilot=2, autopilotBase=2    (b0 & 0xC0) | 0x12
+//   2: 仅 autopilot=3，保留 base       (b0 & 0xF8) | 0x03
+//   3: 仅 autopilot=2，保留 base       (b0 & 0xF8) | 0x02
+enum FwTlsscMode {
+  FW_TLSSC_0X1B = 0, FW_TLSSC_0X12 = 1, FW_TLSSC_LOW3_3 = 2, FW_TLSSC_LOW3_2 = 3
+};
+
+static inline uint8_t fwTlsscModeSanitize(uint8_t mode) {
+  return (uint8_t)(mode < 4u ? mode : (uint8_t)FW_TLSSC_0X1B);
+}
+
+static inline uint8_t fwTlsscRestoreByteEx(uint8_t b0, uint8_t mode) {
+  switch (fwTlsscModeSanitize(mode)) {
+    case FW_TLSSC_0X12:   return (uint8_t)((b0 & 0xC0u) | 0x12u);
+    case FW_TLSSC_LOW3_3: return (uint8_t)((b0 & 0xF8u) | 0x03u);
+    case FW_TLSSC_LOW3_2: return (uint8_t)((b0 & 0xF8u) | 0x02u);
+    default:              return (uint8_t)((b0 & 0xC0u) | 0x1Bu);
+  }
+}
+
+// 兼容 1.0.7 调用点：默认策略
 static inline uint8_t fwTlsscRestoreByte(uint8_t b0) {
-  return (uint8_t)((b0 & 0xC0u) | 0x1Bu);
+  return fwTlsscRestoreByteEx(b0, (uint8_t)FW_TLSSC_0X1B);
+}
+
+// 缓存载荷形状与当前策略是否一致：旧 NVS 缓存形状不符一律不加载、不发
+static inline bool fwNrCacheShapeValid(uint8_t cached0, uint8_t mode) {
+  switch (fwTlsscModeSanitize(mode)) {
+    case FW_TLSSC_0X12:   return (cached0 & 0x3Fu) == 0x12u;
+    case FW_TLSSC_LOW3_3: return (cached0 & 0x07u) == 0x03u;
+    case FW_TLSSC_LOW3_2: return (cached0 & 0x07u) == 0x02u;
+    default:              return (cached0 & 0x3Fu) == 0x1Bu;
+  }
 }
 
 // ── 0x399 DAS_status 变换 ──
@@ -188,4 +222,62 @@ static inline FwSupState fwSupervisorState(bool heartbeatTimedOut, bool busFresh
   if (sleeping) return FW_SUP_SLEEP;
   if (lastActiveMs != 0u && (uint32_t)(now - lastActiveMs) >= quietMs) return FW_SUP_SLEEP;
   return FW_SUP_ACTIVE;
+}
+
+// ── 1.0.8：no-reboot 补发的休眠 / 唤醒门控 ──
+// 对照 Ultra eap_anti_restart.h：
+//   - 未见原厂 0x331 前只允许 EAP_NR_BOOT_BLIND_MS (10 s) 内的有界盲发；
+//   - 休眠断流 ≥6 s 后，需 2.5 s 内连续 ≥2 帧原厂 0x331 才恢复 10 Hz 补发
+//     （阻断休眠体检单帧引发的唤醒循环），但首帧的即时回显不受影响；
+//   - 之后要求原厂 0x331 保持 2.5 s 新鲜，否则静默。
+// 只做纯判定，发送仍要过 canLinkLive() 与 fwTxBlockReason() 两道既有闸。
+enum FwNrGate {
+  FW_NR_GATE_OFF = 0,           // 功能未开
+  FW_NR_GATE_STOCK = 1,         // 原厂 0x331 新鲜，允许补发
+  FW_NR_GATE_BOOT_PRIME = 2,    // 上电有界盲发窗口
+  FW_NR_GATE_SLEEP_BLOCKED = 3  // 睡车 / 待唤醒确认 / 新鲜度过期
+};
+
+struct FwNrWake {
+  bool enabled;
+  bool everStock;
+  bool wakePending;
+  uint32_t stockMs;
+  uint32_t bootMs;
+  uint32_t wakeFirstMs;
+  uint8_t confirmFrames;
+};
+
+// pending 状态下是否已完成唤醒确认（连续 need 帧且不超 confirmMs）
+static inline bool fwNrWakeConfirmed(bool pending, uint32_t now, uint32_t firstMs,
+                                     uint8_t frames, uint32_t confirmMs, uint8_t need) {
+  if (!pending) return true;
+  return frames >= need && (uint32_t)(now - firstMs) < confirmMs;
+}
+
+// 每收到一帧原厂 0x331 后的确认计数推进；超时则重新从 1 计数
+static inline uint8_t fwNrConfirmAdvance(uint8_t frames, uint32_t now,
+                                         uint32_t firstMs, uint32_t confirmMs) {
+  if (firstMs == 0u || (uint32_t)(now - firstMs) >= confirmMs) return 1u;
+  return (uint8_t)(frames + 1u);
+}
+
+static inline FwNrGate fwNrGate(const FwNrWake *w, uint32_t now,
+                                uint32_t blindMs, uint32_t stockFreshMs,
+                                uint32_t confirmMs, uint8_t needFrames) {
+  if (!w->enabled) return FW_NR_GATE_OFF;
+  if (!fwNrWakeConfirmed(w->wakePending, now, w->wakeFirstMs, w->confirmFrames,
+                         confirmMs, needFrames)) return FW_NR_GATE_SLEEP_BLOCKED;
+  if (w->everStock && fwFresh(now, w->stockMs, stockFreshMs)) return FW_NR_GATE_STOCK;
+  if (!w->everStock && (uint32_t)(now - w->bootMs) < blindMs) return FW_NR_GATE_BOOT_PRIME;
+  return FW_NR_GATE_SLEEP_BLOCKED;
+}
+
+static inline bool fwNrReplayAllowed(FwNrGate g) {
+  return g == FW_NR_GATE_STOCK || g == FW_NR_GATE_BOOT_PRIME;
+}
+
+// ── 1.0.8：重启黑匣子的环形槽位（纯计算，供 host 单测） ──
+static inline uint8_t fwBootDiagSlot(uint32_t count, uint8_t cap) {
+  return cap == 0u ? 0u : (uint8_t)((count == 0u ? 0u : count - 1u) % cap);
 }

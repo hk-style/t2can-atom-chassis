@@ -150,7 +150,7 @@ footer b{color:var(--tx2);font-weight:600}
       <span class="dot" id="dot"></span>
       <div>
         <div class="t1">ATOM · Chassis CAN</div>
-        <div class="t2" id="subline">X179 13/14 · 500 kbps · fw 1.0.7-chassis</div>
+        <div class="t2" id="subline">X179 13/14 · 500 kbps · fw 1.0.8-chassis</div>
       </div>
     </div>
     <span class="pill" id="pillMode">LISTEN ONLY</span>
@@ -218,11 +218,25 @@ footer b{color:var(--tx2);font-weight:600}
       </div>
       <label class="sw"><input type="checkbox" data-key="no_reboot"><i></i></label>
     </div>
+    <div class="row">
+      <div class="rl">
+        <div class="rn">byte0 覆写策略 <span class="tag">1.0.8</span></div>
+        <div class="rd">对照 P4CAN-Ultra 的 ChinaRestoreMode；切换后旧缓存作废，等下一帧原厂 0x331 重建。</div>
+      </div>
+      <select id="selTlsscMode" style="appearance:none;border:1px solid var(--line2);background:var(--card2);color:var(--tx);font:12px var(--mono);padding:7px 8px;border-radius:8px;max-width:158px">
+        <option value="0">0x1B · 默认</option>
+        <option value="1">0x12 · 双 2</option>
+        <option value="2">low3=3 · 留 base</option>
+        <option value="3">low3=2 · 留 base</option>
+      </select>
+    </div>
     <div class="chips">
       <span class="chip">原值 <b id="c331Raw">0x03</b></span>
-      <span class="chip good">发送 <b>0x1B</b></span>
+      <span class="chip good">发送 <b id="c331Patch">0x1B</b></span>
       <span class="chip">改写 <b id="c331Cnt">0</b></span>
       <span class="chip" id="cNrWin">补发窗口 <b>—</b></span>
+      <span class="chip" id="cNrGate">补发门控 <b>—</b></span>
+      <span class="chip" id="cBootDiag">启动 <b>—</b></span>
     </div>
     <button class="btn wide" id="btnBurst" type="button">立即补发一轮（10 Hz × 60 帧）</button>
   </section>
@@ -475,7 +489,8 @@ footer b{color:var(--tx2);font-weight:600}
     <b>1.0.3 安全层</b>：统一 TX 门控、驱动失败重装、任务看门狗、deadman 自动降级、配置快照、Web 写口收紧；host 侧纯函数单测见 <span style="font-family:var(--mono)">tests/test_fw_pure.py</span>。<br>
     <b>1.0.5 配网</b>：热点密码统一默认 1234578、热点名称可改，两者均存 NVS 并可在网页保存，下次开 AP 生效。<br>
     <b>1.0.6 运行时</b>：RX 带预算批量排空、TWAI alerts 事件驱动、独立监督任务区分车辆休眠与 CAN 任务僵死；纯函数单测同步扩充。<br>
-    <b>1.0.7 开机时序</b>：上电静默 1.5 s → 100 ms、首帧到达即视为总线稳定，补发窗口从上电立即起算；车端 0x331 让位 2 s → 100 ms、快速期 20 → 40 Hz。武装策略不变。
+    <b>1.0.7 开机时序</b>：上电静默 1.5 s → 100 ms、首帧到达即视为总线稳定，补发窗口从上电立即起算；车端 0x331 让位 2 s → 100 ms、快速期 20 → 40 Hz。武装策略不变。<br>
+    <b>1.0.8 补发纪律</b>：0x331 四种 byte0 覆写策略可在网页选择并存 NVS；补发加入 10 s 有界盲发、2.5 s 原厂帧新鲜、休眠后连续 2 帧唤醒确认与门控遥测；RTC_NOINIT 12 次重启黑匣子为纯观测。未实车验证的 CAN-First 快照、0x3DB 无限召唤、局部唤醒恢复、OTA 自愈一律未纳入。
   </footer>
 
 </main>

@@ -51,6 +51,11 @@ static bool     gNrPersistDone = false; // 每次上电最多落盘一次（保�
 static uint32_t nrWinStartMs = 0, nrWinEndMs = 0;
 static uint32_t nrLastStockMs = 0, nrLastTxMs = 0;
 static uint32_t nrBurst = 0;
+// 1.0.8：休眠唤醒确认（只由 CAN 任务在 handle331 / nrTick 内触碰）
+static bool     nrEverStock = false;
+static bool     nrWakePending = false;
+static uint32_t nrWakeFirstMs = 0;
+static uint8_t  nrWakeFrames = 0;
 
 void nrLoad() {
   Preferences p;
@@ -71,8 +76,8 @@ void nrLoad() {
     if (a < 0 || b < 0) return;
     buf[i] = (uint8_t)((a << 4) | b);
   }
-  // 只接受已经是 SELF_DRIVING 形状的缓存（低 6 位 == 0x1B）
-  if ((buf[0] & 0x3Fu) != 0x1Bu) return;
+  // 1.0.8：只接受与当前覆写策略形状一致的缓存（mode 0 等价旧的低 6 位 == 0x1B）
+  if (!fwNrCacheShapeValid(buf[0], gCanCfg.tlssc_mode)) return;
   memcpy(nrFrame, buf, 8);
   nrLen = 8;
   nrValid = true;
@@ -110,6 +115,19 @@ void nrArmWindow(uint32_t now, uint32_t delayMs) {
   rt.burstAtMs = now;
 }
 
+// 1.0.8：策略切换（loop 侧调用）。旧缓存形状不再可信，作废后等下一帧原厂 0x331 重建；
+// 绝不拿旧载荷改一半就发。gNrPersistDone 复位让新形状能在本上电周期落盘一次。
+void nrModeChanged(uint8_t mode) {
+  const uint8_t m = fwTlsscModeSanitize(mode);
+  portENTER_CRITICAL(&gNrMux);
+  nrValid = false;
+  nrLen = 0;
+  portEXIT_CRITICAL(&gNrMux);
+  gNrPersistDone = false;
+  nrArmWindow(millis(), 0);
+  logEvent(1, "0x331 策略 → %u；旧缓存作废，等待原厂帧重建", (unsigned)m);
+}
+
 float nrLeftSec(uint32_t now) {
   portENTER_CRITICAL(&gNrMux);
   const uint32_t end = nrWinEndMs;
@@ -123,8 +141,22 @@ static uint32_t nrLastTryMs = 0;   // 只受 gNrMux 保护：失败后按节流�
 static uint32_t nrLastEpoch = 0;   // 1.0.4：链路代次变化 → 重开窗
 
 static void nrTick(uint32_t now) {
-  if (!gCanCfg.inject || !gCanCfg.tlssc_restore || !gCanCfg.no_reboot) return;
+  // 1.0.8：先算休眠/唤醒门控并暴露给网页；功能关闭时也要给出真实的 OFF 状态
+  FwNrWake w;
+  w.enabled = gCanCfg.inject && gCanCfg.tlssc_restore && gCanCfg.no_reboot;
+  w.everStock = nrEverStock;
+  w.wakePending = nrWakePending;
+  w.stockMs = nrLastStockMs;
+  w.bootMs = gBootMs;
+  w.wakeFirstMs = nrWakeFirstMs;
+  w.confirmFrames = nrWakeFrames;
+  const FwNrGate gate = fwNrGate(&w, now, NR_BOOT_BLIND_MS, NR_STOCK_FRESH_MS,
+                                 NR_WAKE_CONFIRM_MS, (uint8_t)NR_WAKE_CONFIRM_FRAMES);
+  rt.nrGate = (uint8_t)gate;
+  if (!w.enabled || !fwNrReplayAllowed(gate)) return;
   if (!nrValid) return;
+  // 双保险：策略已切但缓存尚未重建时，宁可不发也不发错形状
+  if (!fwNrCacheShapeValid(nrFrame[0], gCanCfg.tlssc_mode)) return;
   // 1.0.4（tlssc_replay.h）：CAR 侧 TX epoch / 恢复计数变化 → 重新开窗
   if (nrLastEpoch == 0 || nrLastEpoch != gLinkEpoch) {
     nrLastEpoch = gLinkEpoch;
@@ -171,18 +203,45 @@ static void handle331(const twai_message_t &f, uint32_t now) {
   const uint8_t n = f.data_length_code > 8 ? 8 : f.data_length_code;
   uint8_t patched[8] = {};
   memcpy(patched, f.data, n);
-  const uint8_t p0 = fwTlsscRestoreByte(f.data[0]);
+  // 1.0.8：按可配置策略覆写 byte0（默认 mode 0 与 1.0.7 完全一致）
+  const uint8_t p0 = fwTlsscRestoreByteEx(f.data[0], gCanCfg.tlssc_mode);
   patched[0] = p0;
   rt.c331Raw = f.data[0];
 
   // 1.0.4：休眠唤醒 —— 0x331 消失 >6 s 后重现 → 车机 MCU 重读配置，重新开窗
+  // 1.0.8：同时挂起补发，等连续 2 帧确认车辆真醒，避免休眠体检单帧触发唤醒循环；
+  //        本帧的即时回显（下方 canSend）不受门控影响。
   if (nrLastStockMs && (uint32_t)(now - nrLastStockMs) >= NR_WAKE_GAP_MS) {
     if (gCanCfg.inject && gCanCfg.tlssc_restore && gCanCfg.no_reboot) {
       nrArmWindow(now, 0);
-      logEvent(1, "0x331 重现（休眠唤醒）→ 重开 60 s 补发窗口");
+      nrWakePending = true;
+      nrWakeFirstMs = 0;
+      nrWakeFrames = 0;
+      rt.nrWakePending = true;
+      logEvent(1, "0x331 重现（休眠唤醒）→ 重开窗，等待连续原厂帧确认");
     }
   }
   nrLastStockMs = now;
+  nrEverStock = true;
+
+  // 1.0.8：唤醒确认推进（纯函数 fwNrConfirmAdvance / fwNrWakeConfirmed，host 单测可闭环）
+  if (nrWakePending) {
+    if (nrWakeFirstMs == 0u || (uint32_t)(now - nrWakeFirstMs) >= NR_WAKE_CONFIRM_MS) {
+      nrWakeFirstMs = now;
+      nrWakeFrames = 1u;
+    } else {
+      nrWakeFrames = fwNrConfirmAdvance(nrWakeFrames, now, nrWakeFirstMs, NR_WAKE_CONFIRM_MS);
+    }
+    if (fwNrWakeConfirmed(true, now, nrWakeFirstMs, nrWakeFrames,
+                          NR_WAKE_CONFIRM_MS, (uint8_t)NR_WAKE_CONFIRM_FRAMES)) {
+      nrWakePending = false;
+      nrWakeFirstMs = 0;
+      nrWakeFrames = 0;
+      rt.nrWakePending = false;
+      logEvent(1, "连续 %u 帧原厂 0x331 → 唤醒确认，恢复补发",
+               (unsigned)NR_WAKE_CONFIRM_FRAMES);
+    }
+  }
 
   // 缓存补丁后载荷（供 no-reboot 补发）
   bool changed = false;

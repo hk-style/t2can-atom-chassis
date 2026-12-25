@@ -1,6 +1,8 @@
 // settings.cpp — 配置持久化、日志、默认值
 #include "settings.h"
+#include "fw_pure.h"
 #include <stdarg.h>
+#include <esp_attr.h>
 
 static const char *NS = "atomch";
 
@@ -79,6 +81,8 @@ static void settingsLoadRaw(Preferences &p) {
   cfg.inject          = p.getBool("inject",  false);
   cfg.tlssc_restore   = p.getBool("t331",    false);
   cfg.no_reboot       = p.getBool("noreb",   false);
+  // 1.0.8：0x331 覆写策略；旧 NVS 无此键 → 0（=1.0.7 的 0x1B 行为），越界回落 0
+  cfg.tlssc_mode      = p.getUChar("c331m",  0);
   cfg.tlssc_bit38     = p.getBool("b38",     false);
   cfg.r79             = p.getBool("r79",     false);
   cfg.r79_bit18_clear = p.getBool("b18",     false);
@@ -98,6 +102,7 @@ static void settingsLoadRaw(Preferences &p) {
   cfg.gate_brake      = p.getBool("gbrk",    true);
   cfg.gate_admin      = p.getBool("gadm",    true);
   if (cfg.ulc > 3) cfg.ulc = 0;
+  if (cfg.tlssc_mode >= TLSSC_MODE_COUNT) cfg.tlssc_mode = 0;
 }
 
 void settingsLoad() {
@@ -119,6 +124,9 @@ static bool settingsWrite(Preferences &p) {
   PUT_BOOL("inject", cfg.inject, gSaved.inject);
   PUT_BOOL("t331", cfg.tlssc_restore, gSaved.tlssc_restore);
   PUT_BOOL("noreb", cfg.no_reboot, gSaved.no_reboot);
+  if (gSaved.tlssc_mode != cfg.tlssc_mode) {
+    if (p.putUChar("c331m", cfg.tlssc_mode) == 0) ok = false;
+  }
   PUT_BOOL("b38", cfg.tlssc_bit38, gSaved.tlssc_bit38);
   PUT_BOOL("r79", cfg.r79, gSaved.r79);
   PUT_BOOL("b18", cfg.r79_bit18_clear, gSaved.r79_bit18_clear);
@@ -157,7 +165,8 @@ void settingsMarkDirty() {
 // 逐成员比较：结构体可能有 padding，不能用 memcmp
 static bool settingsEqual(const Settings &a, const Settings &b) {
   return a.inject == b.inject && a.tlssc_restore == b.tlssc_restore &&
-         a.no_reboot == b.no_reboot && a.tlssc_bit38 == b.tlssc_bit38 &&
+         a.no_reboot == b.no_reboot && a.tlssc_mode == b.tlssc_mode &&
+         a.tlssc_bit38 == b.tlssc_bit38 &&
          a.r79 == b.r79 && a.r79_bit18_clear == b.r79_bit18_clear &&
          a.vision_speed == b.vision_speed && a.dms_off == b.dms_off &&
          a.tsl9 == b.tsl9 && a.tsl9_12s == b.tsl9_12s &&
@@ -284,4 +293,58 @@ bool apSsidSet(const char *ssid) {
   if (!n) return false;
   apCopy(gApSsid, WIFI_SSID_MAX, ssid);
   return true;
+}
+
+// ── 1.0.8：重启黑匣子（对照 Ultra 的 RTC_NOINIT 12 次重启记录，砍成纯观测） ──
+// 只记录复位原因 / 上次运行时长 / 空闲堆，不参与任何门控、不写 NVS、不新增帧。
+// RTC slow memory 在软件复位 / 深睡唤醒后保留，掉电丢失，属于"有界诊断"而非持久化承诺。
+struct BootDiagRecord {
+  uint32_t uptimeMs;
+  uint32_t freeHeap;
+  uint8_t  resetReason;
+  uint8_t  reserved[3];
+};
+struct BootDiagState {
+  uint32_t magic;
+  uint32_t count;
+  BootDiagRecord rec[BOOT_DIAG_CAP];
+};
+static RTC_NOINIT_ATTR BootDiagState gBootDiag;
+static uint32_t gBootDiagLastTickMs = 0;
+
+uint32_t bootDiagCount() {
+  return gBootDiag.magic == BOOT_DIAG_MAGIC ? gBootDiag.count : 0;
+}
+
+void bootDiagRecord() {
+  if (gBootDiag.magic != BOOT_DIAG_MAGIC) {
+    memset(&gBootDiag, 0, sizeof(gBootDiag));
+    gBootDiag.magic = BOOT_DIAG_MAGIC;
+    gBootDiag.count = 0;
+  }
+  // 上一条槽保存的是"上一次运行"的最后状态，先快照到 Runtime 再覆盖环形槽
+  if (gBootDiag.count > 0) {
+    const uint8_t prev = fwBootDiagSlot(gBootDiag.count, (uint8_t)BOOT_DIAG_CAP);
+    const BootDiagRecord &r = gBootDiag.rec[prev];
+    rt.lastResetReason = r.resetReason;
+    rt.lastUptimeMs = r.uptimeMs;
+    rt.lastFreeHeap = r.freeHeap;
+  }
+  gBootDiag.count++;
+  const uint8_t slot = fwBootDiagSlot(gBootDiag.count, (uint8_t)BOOT_DIAG_CAP);
+  gBootDiag.rec[slot].uptimeMs = 0;
+  gBootDiag.rec[slot].freeHeap = ESP.getFreeHeap();
+  gBootDiag.rec[slot].resetReason = (uint8_t)esp_reset_reason();
+  gBootDiag.rec[slot].reserved[0] = gBootDiag.rec[slot].reserved[1] = gBootDiag.rec[slot].reserved[2] = 0;
+  rt.bootCount = gBootDiag.count;
+  gBootDiagLastTickMs = 0;
+}
+
+void bootDiagTick(uint32_t now) {
+  if (gBootDiag.magic != BOOT_DIAG_MAGIC || gBootDiag.count == 0) return;
+  if ((uint32_t)(now - gBootDiagLastTickMs) < 1000u) return;
+  gBootDiagLastTickMs = now;
+  const uint8_t slot = fwBootDiagSlot(gBootDiag.count, (uint8_t)BOOT_DIAG_CAP);
+  gBootDiag.rec[slot].uptimeMs = now;
+  gBootDiag.rec[slot].freeHeap = ESP.getFreeHeap();
 }

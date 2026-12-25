@@ -4,7 +4,7 @@
 // ─────────────────────────────────────────────────────────────
 #pragma once
 
-#define FW_VERSION "1.0.7-chassis"
+#define FW_VERSION "1.0.8-chassis"
 
 // ── 硬件引脚（ATOM Lite 固定，不可改） ──
 // Atomic CAN Base 走 Atomic Bus：G22 = CAN_TX → 收发器 TXD
@@ -79,6 +79,18 @@
 #define NR_MAX_FRAMES 800UL
 #define NR_WAKE_GAP_MS 6000UL       // 0x331 消失 >6 s 重现（休眠唤醒）→ 重开窗
 #define NR_BUS_GAP_MS 6000UL        // 任意 CAN B 帧静默 >6 s 后恢复 → 重开窗
+
+// ── 1.0.8：0x331 补发门控（对照 Tesla-P4CAN-Ultra eap_anti_restart.h / service_settings.h） ──
+// 全部为纯逻辑，可在 host 单测里闭环验证；不引入任何需要实车抓包确认的新帧。
+#define TLSSC_MODE_COUNT 4U         // 0x1B / 0x12 / low3=3 / low3=2（Ultra ChinaRestoreMode）
+#define NR_BOOT_BLIND_MS 10000UL    // 未见过原厂 0x331 前的盲发上限（Ultra EAP_NR_BOOT_BLIND_MS）
+#define NR_STOCK_FRESH_MS 2500UL    // 原厂 0x331 新鲜窗口（Ultra EAP_NR_STOCK_FRESH_MS）
+#define NR_WAKE_CONFIRM_MS 2500UL   // 休眠后连续确认帧的时间窗
+#define NR_WAKE_CONFIRM_FRAMES 2U   // 需连续 2 帧原厂 0x331 才认定车辆真正唤醒
+
+// ── 1.0.8：重启黑匣子（纯观测，RTC_NOINIT，不影响任何 TX 路径） ──
+#define BOOT_DIAG_CAP 12U
+#define BOOT_DIAG_MAGIC 0x41433138u   // "AC18"
 
 // ── 定时类功能 ──
 #define AP_FRESH_MS 1500UL           // 0x399 AP 状态有效窗口
